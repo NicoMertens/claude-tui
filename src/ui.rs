@@ -278,8 +278,17 @@ fn draw_session_list(f: &mut Frame, app: &App, area: Rect) {
     if app.loading() && rows.is_empty() {
         items.push(ListItem::new(muted("loading sessions …")));
     }
-    let mut state = ListState::default().with_selected(selected_item);
+    // Der Ausschnitt vom letzten Frame bleibt stehen; `List` verschiebt ihn nur, wenn die Auswahl
+    // sonst nicht sichtbar wäre. Mehr Versatz als nötig (Liste kürzer geworden) wird gekappt.
+    let offset = app
+        .list_offset
+        .get()
+        .min(items.len().saturating_sub(area.height as usize));
+    let mut state = ListState::default()
+        .with_selected(selected_item)
+        .with_offset(offset);
     f.render_stateful_widget(List::new(items), area, &mut state);
+    app.list_offset.set(state.offset());
 
     // Sichtbare Zeilen merken — für Mausklicks; Leerzeilen treffen nichts.
     let hits = cursors

@@ -163,6 +163,9 @@ pub struct App {
     last_list_toggle: Option<Instant>,
     /// Beim Zeichnen gemerkt: welche Bildschirmzeile der Liste welche Session zeigt.
     pub list_hits: RefCell<ListHits>,
+    /// Beim Zeichnen gemerkt: erste sichtbare Zeile der Liste. Bleibt über Frames erhalten, damit
+    /// die Liste nur scrollt, wenn die Auswahl oben oder unten aus dem Bild liefe.
+    pub list_offset: std::cell::Cell<usize>,
     /// Beim Zeichnen gemerkt: Fläche des Menü-Overlays (`None`, wenn keins offen ist).
     pub overlay: std::cell::Cell<Option<Rect>>,
     /// Neuere Version auf GitHub, sobald die Prüfung beim Start eine gefunden hat.
@@ -254,6 +257,7 @@ impl App {
             last_list_click: None,
             last_list_toggle: None,
             list_hits: RefCell::new(ListHits::default()),
+            list_offset: std::cell::Cell::new(0),
             overlay: std::cell::Cell::new(None),
             update: None,
             update_check: update::spawn_check(),
