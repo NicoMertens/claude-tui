@@ -213,6 +213,8 @@ pub struct App {
     starting: Option<(SessionId, Instant)>,
     /// Laufende Claude-Prozesse laut `~/.claude/sessions` (eigene eingeschlossen).
     claimed: external::Claimed,
+    /// Claude-ID → Name, unter dem andere Sessions sie finden (siehe [`external::Snapshot::names`]).
+    peer_names: HashMap<String, String>,
     claimed_watch: Option<Receiver<external::Snapshot>>,
     /// Eigene Sessions, die Claude Code als Hintergrund-Job mit neuer ID weiterführt: alte ID →
     /// neue. Das alte Protokoll bleibt aus der Liste (siehe [`Self::follow_parked`]); gespeichert
@@ -295,6 +297,7 @@ impl App {
             start_queue: VecDeque::new(),
             starting: None,
             claimed: external::Claimed::new(),
+            peer_names: HashMap::new(),
             claimed_watch: external::spawn_watcher(),
             superseded: BTreeMap::new(),
             ended: Vec::new(),
@@ -476,6 +479,12 @@ impl App {
         list::flatten(&self.groups)
             .find(|e| e.running == Some(id))
             .map_or_else(|| NEW_SESSION_TITLE.to_string(), |e| e.title.clone())
+    }
+
+    /// Name, unter dem andere Claude-Sessions diese finden; `None`, solange Claude Code ihn noch
+    /// nicht gemeldet hat.
+    pub fn peer_name_of(&self, claude_id: &str) -> Option<&str> {
+        self.peer_names.get(claude_id).map(String::as_str)
     }
 
     /// Claude-Code-Version einer Session laut ihrem Protokoll; `None`, solange noch nichts darin steht.
@@ -838,6 +847,7 @@ impl App {
             .and_then(|rx| rx.try_iter().last())
         {
             self.follow_parked(&snapshot.parked);
+            self.peer_names = snapshot.names;
             if snapshot.claimed != self.claimed {
                 self.claimed = snapshot.claimed;
                 self.list_dirty = true;

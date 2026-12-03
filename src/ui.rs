@@ -1262,10 +1262,18 @@ fn draw_session(f: &mut Frame, app: &App, id: SessionId, chrome: &Chrome) {
         format!("{}{} ", important_mark(important), app.title_of(id)),
         name_style,
     )];
-    let mut plain = vec![Span::styled(
+    let mut plain = Vec::new();
+    // Name für ListAgents/SendMessage: weicht ohne `/rename` vom angezeigten Titel ab.
+    if let Some(name) = app.peer_name_of(&session.claude_id) {
+        plain.push(Span::styled(
+            format!("@{name} "),
+            Style::default().fg(theme::MUTED),
+        ));
+    }
+    plain.push(Span::styled(
         tag_label(app, &session.claude_id),
         tag_style(),
-    )];
+    ));
     // Wie in der Liste: ohne Arbeit und ohne Rückfrage kein Zustand.
     if session.status != Status::Idle {
         let (label, label_color) = theme::status_label(session.status);

@@ -51,6 +51,10 @@ struct Claim {
     /// Job, in den dieser Prozess seine Session verlegt hat.
     #[serde(default)]
     parked_job_id: Option<String>,
+    /// Name, unter dem andere Sessions diese finden (`ListAgents`, `SendMessage`): aus `/rename`,
+    /// sonst von Claude Code aus Ordner und ID gebildet (z. B. `dataline-96`).
+    #[serde(default)]
+    name: Option<String>,
 }
 
 /// Session-IDs laufender Claude-Prozesse, je mit der Job-ID, falls es eine Hintergrund-Session ist.
@@ -62,6 +66,8 @@ pub struct Snapshot {
     pub claimed: Claimed,
     /// Verlegte Sessions: ursprüngliche Session-ID → Session-ID des Hintergrund-Jobs.
     pub parked: HashMap<String, String>,
+    /// Session-ID → Name für andere Sessions (siehe [`Claim::name`]), nur laufende Prozesse.
+    pub names: HashMap<String, String>,
 }
 
 fn parse_claim(text: &str) -> Option<Claim> {
@@ -88,6 +94,17 @@ fn claimed_ids(claims: &[Claim], alive: Option<&HashSet<u32>>) -> Claimed {
         .iter()
         .filter(|c| alive.is_none_or(|a| a.contains(&c.pid)))
         .map(|c| (c.session_id.clone(), c.job_id.clone()))
+        .collect()
+}
+
+fn names_of(claims: &[Claim], alive: Option<&HashSet<u32>>) -> HashMap<String, String> {
+    claims
+        .iter()
+        .filter(|c| alive.is_none_or(|a| a.contains(&c.pid)))
+        .filter_map(|c| {
+            let name = c.name.as_deref().filter(|n| !n.is_empty())?;
+            Some((c.session_id.clone(), name.to_string()))
+        })
         .collect()
 }
 
@@ -124,6 +141,7 @@ pub fn claimed_now(ids: &[String]) -> Snapshot {
     Snapshot {
         claimed: claimed_ids(&claims, alive.as_ref()),
         parked: parked_into(&claims, alive.as_ref()),
+        names: names_of(&claims, alive.as_ref()),
     }
 }
 
@@ -154,6 +172,7 @@ fn watch(dir: &Path, tx: &mpsc::Sender<Snapshot>) {
         let snapshot = Snapshot {
             claimed: claimed_ids(&claims, alive.as_ref()),
             parked: parked_into(&claims, alive.as_ref()),
+            names: names_of(&claims, alive.as_ref()),
         };
         if tx.send(snapshot).is_err() {
             return;
@@ -246,6 +265,7 @@ mod tests {
             session_id: id.to_string(),
             job_id: None,
             parked_job_id: None,
+            name: None,
         }
     }
 
@@ -276,6 +296,22 @@ mod tests {
         assert_eq!(claim.job_id.as_deref(), Some("befc32e4"));
         let claimed = claimed_ids(&[claim], None);
         assert_eq!(claimed["befc32e4-a6ea"].as_deref(), Some("befc32e4"));
+    }
+
+    #[test]
+    fn peer_name_comes_from_live_claims() {
+        let named = r#"{"pid":1,"sessionId":"a","name":"dataline-96","nameSource":"derived"}"#;
+        let dead = r#"{"pid":2,"sessionId":"b","name":"dl-8608"}"#;
+        let unnamed = r#"{"pid":3,"sessionId":"c","name":""}"#;
+        let claims: Vec<Claim> = [named, dead, unnamed]
+            .iter()
+            .filter_map(|t| parse_claim(t))
+            .collect();
+        let alive = HashSet::from([1, 3]);
+        assert_eq!(
+            names_of(&claims, Some(&alive)),
+            HashMap::from([("a".to_string(), "dataline-96".to_string())])
+        );
     }
 
     #[test]

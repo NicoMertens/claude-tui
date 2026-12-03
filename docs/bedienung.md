@@ -149,6 +149,10 @@ Die Fensterleiste zeigt Nummer, Titel und den Zustand als Text: **working** (rot
 (gelb) — z. B. `[1] claude-tui-rust #3 · ✻ working` (`#3` nur mit
 Schnellwahl-Nummer) — mit demselben Symbol wie in der Sessionliste; ist Claude fertig, steht dort
 kein Zustand. Die Sessionliste nutzt dieselben Farben.
+Hinter dem Titel steht gedämpft der Name, unter dem andere Claude-Sessions diese finden, z. B.
+`@dataline-96` (Claude Code meldet ihn in `~/.claude/sessions/<PID>.json`). Ohne `/rename` bildet
+Claude Code ihn aus Ordner und ID, er weicht dann vom angezeigten Titel ab: Wer einer anderen Session
+etwas ausrichten lassen will, nennt diesen Namen.
 Rechts in der Fensterleiste steht die Claude-Code-Version der Session (z. B. `v2.1.326`), gelesen aus
 ihrem Protokoll; sie erscheint, sobald Claude die erste Nachricht dort festgehalten hat. Gehört die
 Session zu einer Gruppe, steht davor deren Name mit ⚑ (z. B. `⚑ Kunde A · v2.1.326`).
