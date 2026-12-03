@@ -141,8 +141,9 @@ Session zu einer Gruppe, steht davor deren Name mit ⚑ (z. B. `⚑ Kunde A · v
 | `Alt+1`–`Alt+9` | Schnellwahl-Nummer für die Session mit Fokus vergeben bzw. mit derselben Zahl wieder entfernen |
 | `Ctrl+1`–`Ctrl+9` | Session mit dieser Schnellwahl-Nummer zeigen |
 | `Ctrl+Space` | fertige Antwort der Session mit Fokus (bzw. der in der Liste gewählten) als gelesen setzen (aus **waiting** wird **ready**) bzw. wieder als ungelesen (siehe [Zustände](#zustände-in-der-seitenleiste)) |
+| `Ctrl+F` | [Suche in der Sessionliste](#suche-in-der-sessionliste) starten |
 
-`Ctrl+Pfeil`, `Alt+Zahl`, `Ctrl+Zahl` und `Ctrl+Space` erreichen Claude dadurch nie; Wortsprünge im Eingabefeld
+`Ctrl+Pfeil`, `Alt+Zahl`, `Ctrl+Zahl`, `Ctrl+Space` und `Ctrl+F` erreichen Claude dadurch nie; Wortsprünge im Eingabefeld
 gehen über `Alt+←/→`.
 
 ### Schnellwahl (`Alt+Zahl` / `Ctrl+Zahl`)
@@ -186,6 +187,24 @@ einen Zeilenumbruch ein.
 | `Enter` | hat die Session ein Fenster: Fokus dorthin; sonst Fensterauswahl (eine gespeicherte Session wird dabei mit `--resume` fortgesetzt) |
 | `1`–`4` | Session in dieses Fenster legen, auch wenn es noch nicht offen ist (eine sichtbare Session tauscht den Platz bzw. wandert ins freie Fenster) |
 | `0` / `Ctrl+Enter` | Session im [temporären Fenster](#temporäres-fenster) zeigen (ebenso auf den Zeilen von Notizblock, Todo-Liste und Notizübersicht); hat sie schon ein Fenster, bekommt stattdessen dieses den Fokus |
+
+### Suche in der Sessionliste
+
+`Ctrl+F` (bzw. `Ctrl+A f`) startet die Suche, von überall aus: Die Sessionliste wird eingeblendet und
+bekommt den Fokus, unten in der Liste erscheint die Eingabezeile `/ begriff█ · 3 hits · Esc`.
+Während man tippt, zeigt die Liste nur noch die Sessions, bei denen jedes Wort des Suchbegriffs im
+Titel, im Gruppennamen bzw. Verzeichnis oder in der Claude-ID vorkommt — ohne Rücksicht auf Groß-
+und Kleinschreibung (`api fix` findet „Fix im API-Client“). Die Treffer stehen unter ihren
+Überschriften, auch aus eingeklappten Abschnitten; Notizblock, Todo-Liste und Notizübersicht sind
+solange ausgeblendet. Fällt die Auswahl aus den Treffern, springt sie auf den ersten.
+
+| Taste | Wirkung |
+|---|---|
+| Zeichen | Suchbegriff erweitern (auch Leertaste und Ziffern) |
+| `Backspace` | letztes Zeichen löschen |
+| `↑` / `↓`, `PgUp` / `PgDn` | Treffer auswählen |
+| `Enter` / `Ctrl+Enter` | Treffer öffnen wie `Enter` bzw. `0` in der Liste; die Suche endet |
+| `Esc` | Suche beenden, die Auswahl bleibt stehen |
 
 Läuft die gewählte Session **außerhalb von claude-tui** (Kennzeichnung `⇄`, siehe
 [Zustände](#zustände-in-der-seitenleiste)), fragen `Enter`, Doppelklick, `1`–`4` und `0` erst nach:
@@ -245,7 +264,8 @@ vom Fokus ab:
 | `p` | [Notizblock](#notizblock) in einem Fenster zeigen: Fensterauswahl (ohne offenes Fenster gleich in Fenster 1) | Notizblock in diesem Fenster zeigen (ersetzt dessen Inhalt) |
 | `d` | [Todo-Liste](#todo-liste) in einem Fenster zeigen, wie `p` | Todo-Liste in diesem Fenster zeigen, wie `p` |
 | `m` | [Notizübersicht](#notizübersicht) in einem Fenster zeigen, wie `p` | Notizübersicht in diesem Fenster zeigen, wie `p` |
-| `f` | Abschnitt der Auswahl ein- bzw. ausklappen („Collapse group“ / „Expand group“) | — |
+| `f` | [Suche in der Sessionliste](#suche-in-der-sessionliste) starten | Suche starten; der Fokus geht auf die Liste |
+| `k` | Abschnitt der Auswahl ein- bzw. ausklappen („Collapse group“ / „Expand group“) | — |
 | `a` | alle Abschnitte einklappen (solange einer ausgeklappt ist) | — |
 | `e` | alle Abschnitte ausklappen (solange einer eingeklappt ist) | — |
 | `o` | gespeicherte Sessions älter als 1 Tag / 1 Woche / 1 Monat löschen | — |

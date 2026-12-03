@@ -40,6 +40,8 @@ pub enum Action {
     ShowTodo,
     /// Notizübersicht in einem Fenster zeigen (danach Fensterauswahl).
     ShowNotes,
+    /// Suche in der Sessionliste starten (Fokus geht auf die Liste).
+    Search,
     /// Abschnitt der Auswahl in der Liste ein- bzw. ausklappen.
     ToggleCollapsed,
     /// Alle Abschnitte einklappen (`true`) bzw. ausklappen.
@@ -138,9 +140,15 @@ pub const NOTES: Entry = entry(
     "Notes overview",
     "Show the notes of all sessions in this window, or from the list in a window of your choice; Enter or 1…4 opens a session",
 );
-pub const COLLAPSE: Entry = Entry {
+pub const SEARCH: Entry = Entry {
     hotkey: 'f',
-    keys: "f / ← →",
+    keys: "f / Ctrl+F",
+    label: "Search sessions …",
+    help: "Filter the session list as you type: title, group or directory; Enter opens, Esc clears",
+};
+pub const COLLAPSE: Entry = Entry {
+    hotkey: 'k',
+    keys: "k / ← →",
     label: "Collapse group",
     help: "List only: collapse or expand the group or directory of the selection",
 };
@@ -185,7 +193,7 @@ pub const QUIT: Entry = entry(
 );
 
 /// Alle Punkte des Befehlsmenüs in Menüreihenfolge.
-pub const ENTRIES: [&Entry; 19] = [
+pub const ENTRIES: [&Entry; 20] = [
     &NEW_SESSION,
     &CLOSE_WINDOW,
     &RECENTLY_CLOSED,
@@ -195,6 +203,7 @@ pub const ENTRIES: [&Entry; 19] = [
     &NOTEPAD,
     &TODO,
     &NOTES,
+    &SEARCH,
     &COLLAPSE,
     &COLLAPSE_ALL,
     &EXPAND_ALL,
@@ -328,6 +337,7 @@ impl Menu {
         add(&NOTEPAD, NOTEPAD.label, Action::ShowNotepad);
         add(&TODO, TODO.label, Action::ShowTodo);
         add(&NOTES, NOTES.label, Action::ShowNotes);
+        add(&SEARCH, SEARCH.label, Action::Search);
         if let (false, Some(collapsed)) = (in_window, ctx.collapsed) {
             let label = if collapsed {
                 "Expand group"
@@ -924,7 +934,7 @@ mod tests {
         let items = |menu: Menu| {
             menu.items
                 .into_iter()
-                .filter(|i| matches!(i.hotkey, 'f' | 'a' | 'e'))
+                .filter(|i| matches!(i.hotkey, 'k' | 'a' | 'e'))
                 .map(|i| (i.label, i.action))
                 .collect::<Vec<_>>()
         };

@@ -184,15 +184,50 @@ fn dir_key(path: &Path) -> PathBuf {
 
 /// Sichtbare Zeilen: jede Überschrift, darunter ihre Sessions, sofern der Abschnitt nicht
 /// eingeklappt ist (`collapsed`: Schlüssel nach [`Heading::key`]).
-pub fn rows<'a>(groups: &'a [Group], collapsed: &BTreeSet<String>) -> Vec<Row<'a>> {
+/// Sichtbare Zeilen. Mit Suchbegriff (`search`, nicht leer) nur die passenden Sessions unter ihren
+/// Überschriften — auch aus eingeklappten Abschnitten; Abschnitte ohne Treffer fallen weg.
+pub fn rows<'a>(
+    groups: &'a [Group],
+    collapsed: &BTreeSet<String>,
+    search: Option<&str>,
+) -> Vec<Row<'a>> {
     let mut rows = Vec::new();
     for group in groups {
-        rows.push(Row::Heading(group));
-        if !collapsed.contains(&group.heading.key()) {
-            rows.extend(group.entries.iter().map(Row::Entry));
+        match search {
+            Some(query) => {
+                let hits: Vec<Row> = group
+                    .entries
+                    .iter()
+                    .filter(|e| matches(group, e, query))
+                    .map(Row::Entry)
+                    .collect();
+                if !hits.is_empty() {
+                    rows.push(Row::Heading(group));
+                    rows.extend(hits);
+                }
+            }
+            None => {
+                rows.push(Row::Heading(group));
+                if !collapsed.contains(&group.heading.key()) {
+                    rows.extend(group.entries.iter().map(Row::Entry));
+                }
+            }
         }
     }
     rows
+}
+
+/// Trifft die Suche die Session? Jedes Wort von `query` muss — ohne Rücksicht auf Groß- und
+/// Kleinschreibung — im Titel, im Gruppennamen bzw. Verzeichnis oder in der Claude-ID vorkommen.
+pub fn matches(group: &Group, entry: &Entry, query: &str) -> bool {
+    let heading = match &group.heading {
+        Heading::Group(name) => name.clone(),
+        Heading::Dir(path) => path.display().to_string(),
+    };
+    let text = format!("{} {heading} {}", entry.title, entry.claude_id).to_lowercase();
+    query
+        .split_whitespace()
+        .all(|word| text.contains(&word.to_lowercase()))
 }
 
 /// Abschnitt, in dem die Session steht.
@@ -223,6 +258,61 @@ pub fn successor<'a>(before: &[&'a str], gone: &str, still: &HashSet<&str>) -> O
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn session(id: &str, title: &str) -> Entry {
+        Entry {
+            claude_id: id.to_string(),
+            title: title.to_string(),
+            color: None,
+            modified: None,
+            running: None,
+            external: false,
+        }
+    }
+
+    #[test]
+    fn search_matches_all_words_in_title_heading_or_id() {
+        let group = Group {
+            heading: Heading::Group("Kunde A".to_string()),
+            entries: vec![],
+        };
+        let entry = session("3f2a-77", "Fix im API-Client");
+        assert!(matches(&group, &entry, "api FIX"));
+        assert!(matches(&group, &entry, "kunde client"));
+        assert!(matches(&group, &entry, "3f2a"));
+        assert!(matches(&group, &entry, ""));
+        assert!(!matches(&group, &entry, "api login"));
+    }
+
+    #[test]
+    fn search_rows_skip_misses_and_ignore_collapsing() {
+        let groups = vec![
+            Group {
+                heading: dir("/a"),
+                entries: vec![session("1", "alpha"), session("2", "beta")],
+            },
+            Group {
+                heading: dir("/b"),
+                entries: vec![session("3", "gamma")],
+            },
+        ];
+        let collapsed: BTreeSet<String> = [dir("/a").key()].into();
+        let cursors = |search| -> Vec<Cursor> {
+            rows(&groups, &collapsed, search)
+                .iter()
+                .map(Row::cursor)
+                .collect()
+        };
+        assert_eq!(
+            cursors(Some("beta")),
+            [
+                Cursor::Heading(dir("/a").key()),
+                Cursor::Session("2".to_string())
+            ]
+        );
+        assert!(cursors(Some("delta")).is_empty());
+        assert_eq!(cursors(None).len(), 3);
+    }
 
     #[test]
     fn successor_prefers_entry_below_then_above() {
@@ -379,7 +469,10 @@ mod tests {
             &Assignments::new(),
         );
         let collapsed = BTreeSet::from([dir("/y").key()]);
-        let cursors: Vec<_> = rows(&groups, &collapsed).iter().map(Row::cursor).collect();
+        let cursors: Vec<_> = rows(&groups, &collapsed, None)
+            .iter()
+            .map(Row::cursor)
+            .collect();
         assert_eq!(
             cursors,
             [

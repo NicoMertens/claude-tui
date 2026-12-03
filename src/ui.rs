@@ -246,6 +246,9 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
 
     let width = inner.width as usize;
     let mut bottom_lines = Vec::new();
+    if let Some(search) = &app.search {
+        bottom_lines.push(search_line(app, search, width));
+    }
     if let Some(notice) = &app.notice {
         bottom_lines.push(Line::from(Span::styled(
             head(notice, width),
@@ -263,6 +266,28 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
 
     draw_session_list(f, app, list_area);
     f.render_widget(Paragraph::new(bottom_lines), bottom);
+}
+
+/// Eingabezeile der Suche unten in der Sessionliste: `/ begriff█ · 3 hits · Esc`.
+fn search_line(app: &App, search: &str, width: usize) -> Line<'static> {
+    let hits = app.search_query().map(|query| {
+        list::rows(&app.groups, &app.collapsed, Some(query))
+            .iter()
+            .filter(|r| matches!(r, Row::Entry(_)))
+            .count()
+    });
+    let info = match hits {
+        Some(1) => " · 1 hit · Esc".to_string(),
+        Some(n) => format!(" · {n} hits · Esc"),
+        None => " · Esc".to_string(),
+    };
+    let room = width.saturating_sub(3 + info.chars().count());
+    Line::from(vec![
+        Span::styled("/ ", Style::default().fg(theme::ACCENT)),
+        Span::styled(tail(search, room), Style::default().fg(theme::TEXT)),
+        Span::styled("█", Style::default().fg(theme::ACCENT)),
+        Span::styled(info, Style::default().fg(theme::MUTED)),
+    ])
 }
 
 /// Box mit blauem Rand für Menü, Fensterauswahl, Löschabfrage und Verzeichnisauswahl. Passt der
@@ -356,16 +381,23 @@ fn draw_session_list(f: &mut Frame, app: &App, area: Rect) {
     let selected = app.visible_cursor();
     // Blau mit dunkler Schrift nur, solange die Liste den Fokus hat; sonst dezent hinterlegt.
     let focused = app.windows.active().is_none();
-    let rows = list::rows(&app.groups, &app.collapsed);
+    let search = app.search_query();
+    let rows = list::rows(&app.groups, &app.collapsed, search);
     let mut items: Vec<ListItem> = Vec::with_capacity(rows.len());
     // Je Bildschirmzeile die Listenzeile dahinter; `None` = Leerzeile zwischen Abschnitten.
     let mut cursors: Vec<Option<Cursor>> = Vec::with_capacity(rows.len());
     let mut selected_item = None;
-    for (cursor, line) in [
-        (Cursor::Notepad, notepad_line(app, width)),
-        (Cursor::Todo, todo_line(app, width)),
-        (Cursor::Notes, notes_line(app, width)),
-    ] {
+    // Während einer Suche zeigt die Liste nur Treffer.
+    let extras = if search.is_some() {
+        Vec::new()
+    } else {
+        vec![
+            (Cursor::Notepad, notepad_line(app, width)),
+            (Cursor::Todo, todo_line(app, width)),
+            (Cursor::Notes, notes_line(app, width)),
+        ]
+    };
+    for (cursor, line) in extras {
         let is_selected = selected.as_ref() == Some(&cursor);
         if is_selected {
             selected_item = Some(items.len());

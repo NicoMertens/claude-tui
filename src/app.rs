@@ -119,6 +119,8 @@ pub struct App {
     pub collapsed: BTreeSet<String>,
     /// In der Liste markierte Sessions (Leertaste); `x` löscht sie gemeinsam.
     pub marked: HashSet<String>,
+    /// Suche in der Sessionliste (Ctrl+F); `Some("")` = gestartet, noch nichts getippt.
+    pub search: Option<String>,
     /// Schnellwahl-Nummern (Alt+Zahl vergibt, Ctrl+Zahl zeigt); bleiben über `state.json` erhalten.
     pub tags: Tags,
     /// Eigene Gruppen je Claude-ID; bleiben über `state.json` erhalten.
@@ -240,6 +242,7 @@ impl App {
             cursor: None,
             collapsed: BTreeSet::new(),
             marked: HashSet::new(),
+            search: None,
             tags: Tags::new(),
             group_of: Assignments::new(),
             unread: BTreeSet::new(),
@@ -503,11 +506,13 @@ impl App {
         match self.cursor.as_ref()? {
             Cursor::Session(id) => {
                 let key = list::group_with(&self.groups, id)?.heading.key();
-                Some(if self.collapsed.contains(&key) {
-                    Cursor::Heading(key)
-                } else {
-                    Cursor::Session(id.clone())
-                })
+                Some(
+                    if self.search_query().is_none() && self.collapsed.contains(&key) {
+                        Cursor::Heading(key)
+                    } else {
+                        Cursor::Session(id.clone())
+                    },
+                )
             }
             other @ (Cursor::Heading(_) | Cursor::Notepad | Cursor::Todo | Cursor::Notes) => {
                 Some(other.clone())
@@ -993,7 +998,7 @@ impl App {
                 _ => None,
             };
             // Ersatz: die erste sichtbare Session, erst wenn alles eingeklappt ist eine Überschrift.
-            let rows = list::rows(&self.groups, &self.collapsed);
+            let rows = list::rows(&self.groups, &self.collapsed, self.search_query());
             let first = rows
                 .iter()
                 .find(|r| matches!(r, Row::Entry(_)))
@@ -1082,7 +1087,10 @@ impl App {
             }
             // Ctrl+A und Ctrl+Zahl wirken auf die Fenster darunter: erst schließen. Alt+Zahl und
             // Ctrl+Leertaste gelten dem Inhalt des temporären Fensters.
-            if keys::is_prefix(&key) || matches!(keys::tag_key(&key), Some(TagKey::Show(_))) {
+            if keys::is_prefix(&key)
+                || keys::is_search(&key)
+                || matches!(keys::tag_key(&key), Some(TagKey::Show(_)))
+            {
                 self.close_temporary();
             }
         }
@@ -1102,6 +1110,10 @@ impl App {
         }
         if keys::is_toggle_unread(&key) {
             self.toggle_unread();
+            return Ok(());
+        }
+        if keys::is_search(&key) {
+            self.start_search();
             return Ok(());
         }
         match self.windows.input_pane() {
@@ -1183,7 +1195,13 @@ impl App {
             }
             Some(Pane::Notepad) => self.notepad.paste(text),
             Some(Pane::Todo) => self.todo.paste(text),
-            Some(Pane::Notes) | None => {}
+            Some(Pane::Notes) => {}
+            None => {
+                if let Some(search) = self.search.as_mut() {
+                    search.extend(text.chars().filter(|c| !c.is_control()));
+                    self.follow_search();
+                }
+            }
         }
         Ok(())
     }
@@ -1575,6 +1593,9 @@ impl App {
     }
 
     fn on_list_key(&mut self, key: KeyEvent) -> Result<()> {
+        if self.on_search_key(key)? {
+            return Ok(());
+        }
         let page = self.list_page();
         match key.code {
             KeyCode::Up => self.move_cursor(-1),
@@ -1599,6 +1620,74 @@ impl App {
             },
         }
         Ok(())
+    }
+
+    /// Suchbegriff, solange er die Liste filtert; eine leere Suche zeigt die Liste wie sonst.
+    pub fn search_query(&self) -> Option<&str> {
+        self.search.as_deref().filter(|q| !q.trim().is_empty())
+    }
+
+    /// Startet die Suche (bzw. setzt eine laufende fort): Liste einblenden, Fokus dorthin.
+    fn start_search(&mut self) {
+        self.close_temporary();
+        if self.list_hidden {
+            self.set_list_hidden(false);
+        }
+        if self.windows.focus() != Focus::List {
+            self.set_focus(Focus::List);
+        }
+        self.search.get_or_insert_with(String::new);
+    }
+
+    /// Tasten während der Suche: Zeichen (auch Leertaste und Ziffern) und Backspace ändern den
+    /// Suchbegriff, Esc beendet die Suche, Enter bzw. Ctrl+Enter öffnen den Treffer und beenden sie.
+    /// `false`: Taste wie ohne Suche behandeln (Pfeile, Bild ↑/↓ …).
+    fn on_search_key(&mut self, key: KeyEvent) -> Result<bool> {
+        let Some(search) = self.search.as_mut() else {
+            return Ok(false);
+        };
+        if key.code == KeyCode::Esc {
+            self.search = None;
+        } else if key.code == KeyCode::Backspace {
+            search.pop();
+            self.follow_search();
+        } else if let Some(c) = keys::pasted_char(&key).filter(|c| !matches!(c, '\n' | '\t')) {
+            search.push(c);
+            self.follow_search();
+        } else if keys::destination(&key).is_some() {
+            // Ohne Treffer bliebe die Auswahl unsichtbar auf einer ausgefilterten Session stehen.
+            if matches!(self.visible_cursor(), Some(Cursor::Session(_))) && self.cursor_is_listed()
+            {
+                self.on_entry_key(key)?;
+                self.search = None;
+            }
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// Steht die Auswahl in den sichtbaren (ggf. gefilterten) Zeilen der Liste?
+    fn cursor_is_listed(&self) -> bool {
+        let visible = self.visible_cursor();
+        list::rows(&self.groups, &self.collapsed, self.search_query())
+            .iter()
+            .any(|r| Some(r.cursor()) == visible)
+    }
+
+    /// Nach einer Änderung des Suchbegriffs: Fällt die Auswahl aus der gefilterten Liste, rückt sie
+    /// auf den ersten Treffer.
+    fn follow_search(&mut self) {
+        if self.search_query().is_none() || self.cursor_is_listed() {
+            return;
+        }
+        let first = list::rows(&self.groups, &self.collapsed, self.search_query())
+            .iter()
+            .find(|r| matches!(r, Row::Entry(_)))
+            .map(Row::cursor);
+        if first.is_some() {
+            self.cursor = first;
+        }
     }
 
     /// Enter klappt den Abschnitt ein bzw. aus, die Leertaste markiert alle seine Sessions (bzw.
@@ -1753,10 +1842,17 @@ impl App {
     }
 
     fn move_cursor(&mut self, delta: isize) {
-        let rows: Vec<Cursor> = [Cursor::Notepad, Cursor::Todo, Cursor::Notes]
-            .into_iter()
+        // Während einer Suche stehen nur Treffer in der Liste, ohne Notizblock & Co.
+        let extras = if self.search_query().is_some() {
+            &[][..]
+        } else {
+            &[Cursor::Notepad, Cursor::Todo, Cursor::Notes][..]
+        };
+        let rows: Vec<Cursor> = extras
+            .iter()
+            .cloned()
             .chain(
-                list::rows(&self.groups, &self.collapsed)
+                list::rows(&self.groups, &self.collapsed, self.search_query())
                     .iter()
                     .map(Row::cursor),
             )
@@ -1928,6 +2024,7 @@ impl App {
             Action::ShowNotepad => self.show_from_menu(Pane::Notepad),
             Action::ShowTodo => self.show_from_menu(Pane::Todo),
             Action::ShowNotes => self.show_from_menu(Pane::Notes),
+            Action::Search => self.start_search(),
             Action::ToggleCollapsed => {
                 if let Some(group) = self.selected_group() {
                     let (key, collapsed) = (group.heading.key(), self.is_collapsed(group));

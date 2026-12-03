@@ -104,6 +104,10 @@ const KEYS: &[Row] = &[
         "Ctrl+Space",
         "Mark the finished answer of the focused or selected session as read, or as unread again",
     ),
+    Key(
+        "Ctrl+F",
+        "Search the session list: it gets the focus and filters as you type",
+    ),
     Heading("Window focused"),
     Key("Other keys", "Go to the session"),
     Key("Shift+Enter", "New line in Claude's input"),
@@ -183,6 +187,18 @@ const KEYS: &[Row] = &[
         "Mark or unmark the session and move on; on a heading: all its sessions",
     ),
     Key("Esc", "Clear all marks"),
+    Heading("Searching the list (Ctrl+F)"),
+    Key(
+        "Typing",
+        "Show only sessions whose title, group or directory contain every word; collapsed          sections open up for their hits",
+    ),
+    Key("Backspace", "Remove the last character"),
+    Key("↑ / ↓", "Select a hit"),
+    Key(
+        "Enter",
+        "Open the selected hit like Enter in the list and end the search (Ctrl+Enter:          temporary window)",
+    ),
+    Key("Esc", "End the search; the selection stays"),
     Heading("Dialogs"),
     Key("Enter / Esc", "Confirm / cancel"),
     Key(

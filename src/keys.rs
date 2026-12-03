@@ -10,6 +10,11 @@ pub fn is_prefix(key: &KeyEvent) -> bool {
     key.code == KeyCode::Char('a') && key.modifiers == KeyModifiers::CONTROL
 }
 
+/// Ctrl+F startet die Suche in der Sessionliste; erreicht Claude daher nie.
+pub fn is_search(key: &KeyEvent) -> bool {
+    key.code == KeyCode::Char('f') && key.modifiers == KeyModifiers::CONTROL
+}
+
 /// Ctrl+Space setzt die Session mit Fokus auf gelesen bzw. ungelesen; erreicht Claude daher nie.
 pub fn is_toggle_unread(key: &KeyEvent) -> bool {
     key.code == KeyCode::Char(' ') && key.modifiers == KeyModifiers::CONTROL

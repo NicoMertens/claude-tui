@@ -39,6 +39,7 @@ Details zu allem stehen in der [Bedienung](docs/bedienung.md).
 - **Notizen** je Session (`Ctrl+A t`): mehrzeilig unten im Fenster, `✎` in der Liste.
 - Abschnitte mit **Anzahl** der Sessions, **einklappbar** (`←`/`→`, Menü); eingeklappt zeigt die
   Überschrift den dringlichsten Zustand.
+- **Suche** (`Ctrl+F`): filtert die Liste beim Tippen nach Titel, Gruppe oder Verzeichnis.
 - **Schnellwahl:** `Alt+1`–`9` gibt einer Session eine Nummer, `Ctrl+1`–`9` springt zu ihr.
 - Sessions **fortsetzen** (`--resume`), **löschen**, mehrere markiert oder nach Alter (älter als
   1 Tag / 1 Woche / 1 Monat) löschen.
