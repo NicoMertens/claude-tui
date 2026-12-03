@@ -44,7 +44,7 @@ ratatui 0.29 (exakt 0.2.0) ausschließt — daher ratatui 0.30.
 | `notelist.rs` | Notizübersicht (`Ctrl+A m`): Auswahl (als Claude-ID, weil sich die Liste laufend neu ordnet; verschwindet die Notiz, gilt die Stelle) und Scrollen über den Notizen aus `App::notes` in der Reihenfolge der Sessionliste; eine gemeinsame Zeilenaufteilung (`layout`: Kopfzeile, Notiz mit Umbruch aus `notepad::wrap`) für Zeichnen, Scrollen und Klicks. `Enter`, `1`–`4` und Doppelklick liefern `Open`, das `App` wie eine Listenzeile öffnet (`open_entry`); Zeile `list::Cursor::Notes` mit der Zahl der Sessions mit Notiz. Speichert nichts Eigenes außer seinem Fensterplatz |
 | `filesync.rs` | gemeinsame Datei im Konfigurationsordner (Notizblock, Todo-Liste): speichert spätestens eine Sekunde nach der ersten Änderung, liest neu, wenn eine andere Instanz sie geändert hat (nur ohne Ungespeichertes), und überschreibt sie nie, wenn sie sich nicht lesen ließ |
 | `external.rs` | erkennt Sessions, die außerhalb von claude-tui laufen (`~/.claude/sessions`, Prozessliste, Rückfall-Heuristik), und Sessions, die Claude Code als Hintergrund-Job mit neuer ID weiterführt (`parkedJobId` → `jobId`); claude-tui übernimmt dann die neue ID samt Nummer, Gruppe und Notiz und blendet das alte Protokoll aus (`state.json`, `superseded`) |
-| `state.rs` | Fensterlayout (Claude-ID je Fensterplatz, Fokus, Sessionliste ausgeblendet, Schnellwahl-Nummern, Gruppen und zuletzt verwendete Gruppen, eingeklappte Abschnitte, ungelesene Sessions, Notizen, Fenster von Notizblock, Todo-Liste und Notizübersicht) als `state.json` für den Neustart |
+| `state.rs` | Fensterlayout (Claude-ID je Fensterplatz, Fokus, Sessionliste ausgeblendet, Schnellwahl-Nummern, Gruppen und zuletzt verwendete Gruppen, eingeklappte Abschnitte, wichtige Sessions, Notizen, Fenster von Notizblock, Todo-Liste und Notizübersicht) als `state.json` für den Neustart |
 | `tags.rs` | Schnellwahl-Nummern 1–9 → Claude-ID: vergeben, umhängen, entfernen (`Alt+Zahl` / `Ctrl+Zahl`) |
 | `paths.rs` | Konfigurationsordner von claude-tui (unter Unix `0700`) und Datenordner von Claude Code; atomares Schreiben dorthin (temporäre Datei, dann umbenennen) |
 | `session.rs` | eine Session: PTY öffnen, Prozess sofort oder später starten (Startreihe beim Wiederherstellen), Lese-Thread, Statuserkennung (Hooks, sonst Heuristik), Schreiben, Resize |
@@ -121,7 +121,7 @@ Notizblock, Todo-Liste, Notizübersicht). Jeder Inhalt passt in jede Art Fenster
   - **arbeitet:** letzte Ausgabe jünger als 1,5 s.
   - **wartet auf dich:** sonst, wenn der sichtbare Bildschirm eine Rückfrage-Markierung enthält
     (`session.rs`, `waits_for_decision`).
-  - **bereit:** alles andere.
+  - **bereit:** alles andere. Die Oberfläche zeigt dafür keinen Zustand.
 - Hooks melden nicht jeden Übergang: Nach einer beantworteten Rückfrage kommt die nächste Meldung
   erst mit dem Ende des Tools, ein per `Esc` abgebrochener Lauf meldet kein `Stop`. Gab es nach
   „wartet“ oder „arbeitet“ eine Eingabe in die Session, entscheidet deshalb bis zur nächsten

@@ -42,7 +42,8 @@ const OVERVIEW: &[Row] = &[
     ),
     Text(
         "Each row shows state, title, a ✎ if it has a note, quick number (#3), window number \
-         ([1]) and the time since the last activity. A /color set in Claude colours the title.",
+         ([1]) and the time since the last activity. An important session (Ctrl+A w) has an \
+         orange title (without colours a ! in front).",
     ),
     Heading("Windows"),
     Text(
@@ -68,18 +69,10 @@ const OVERVIEW: &[Row] = &[
     ),
     Heading("States"),
     Key("✻ working", "Claude works on a prompt or uses a tool"),
-    Key(
-        "▲ waiting",
-        "Claude waits for your permission or input, or has finished an answer you haven't \
-         marked read yet (Ctrl+Space)",
-    ),
-    Key(
-        "● ready",
-        "Claude is done, you have read it, it waits for the next prompt",
-    ),
+    Key("▲ waiting", "Claude waits for your permission or input"),
     Key(
         "no symbol",
-        "Saved, not running; opening resumes it (▲ if its answer is unread)",
+        "Claude is done and waits for the next prompt, or the session is saved, not running",
     ),
     Key("⇄ elsewhere", "Runs outside claude-tui; opening asks first"),
     Key(
@@ -100,10 +93,6 @@ const KEYS: &[Row] = &[
         "Give the focused session a quick number; the same number again removes it",
     ),
     Key("Ctrl+1…9", "Show the session with this quick number"),
-    Key(
-        "Ctrl+Space",
-        "Mark the finished answer of the focused or selected session as read, or as unread again",
-    ),
     Key(
         "Ctrl+F",
         "Search the session list: it gets the focus and filters as you type",
@@ -149,7 +138,7 @@ const KEYS: &[Row] = &[
     Heading("Temporary window"),
     Key(
         "Typing",
-        "Works like a focused window; Alt+number and Ctrl+Space apply to its session",
+        "Works like a focused window; Alt+number applies to its session",
     ),
     Key(
         "Ctrl+Enter",

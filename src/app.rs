@@ -125,9 +125,9 @@ pub struct App {
     pub tags: Tags,
     /// Eigene Gruppen je Claude-ID; bleiben über `state.json` erhalten.
     pub group_of: Assignments,
-    /// Claude-IDs mit ungelesener fertiger Antwort; bleiben über `state.json` erhalten. Laufende
-    /// Sessions führen den Stand selbst, [`Self::sync_unread`] gleicht ab.
-    unread: BTreeSet<String>,
+    /// Als wichtig gekennzeichnete Claude-IDs (Ctrl+A w), Titel orange; bleiben über `state.json`
+    /// erhalten.
+    important: BTreeSet<String>,
     /// Zuletzt verwendete Gruppennamen, neueste zuerst.
     recent_groups: Vec<String>,
     /// Claude-IDs laufender Sessions, deren Fenster zuletzt zuging, neueste zuerst (Ctrl+A r,
@@ -245,7 +245,7 @@ impl App {
             search: None,
             tags: Tags::new(),
             group_of: Assignments::new(),
-            unread: BTreeSet::new(),
+            important: BTreeSet::new(),
             recent_groups: Vec::new(),
             closed: Vec::new(),
             shown: Vec::new(),
@@ -303,7 +303,7 @@ impl App {
         app.recent_groups = std::mem::take(&mut saved.recent_groups);
         app.superseded = std::mem::take(&mut saved.superseded);
         app.collapsed = std::mem::take(&mut saved.collapsed);
-        app.unread = std::mem::take(&mut saved.unread);
+        app.important = std::mem::take(&mut saved.important);
         app.notes = std::mem::take(&mut saved.notes);
         // Fehlt eine der Sessions im Cache (erster Start, neue Session), erst nach dem Einlesen.
         let known = saved
@@ -468,29 +468,24 @@ impl App {
             .map_or_else(|| NEW_SESSION_TITLE.to_string(), |e| e.title.clone())
     }
 
-    /// Sessionfarbe aus `/color` einer laufenden Session, wie sie die Sessionliste zeigt.
-    pub fn color_of(&self, id: SessionId) -> Option<String> {
-        list::flatten(&self.groups)
-            .find(|e| e.running == Some(id))
-            .and_then(|e| e.color.clone())
-    }
-
     /// Claude-Code-Version einer Session laut ihrem Protokoll; `None`, solange noch nichts darin steht.
     pub fn version_of(&self, claude_id: &str) -> Option<String> {
         self.store.get(claude_id)?.version
     }
 
     /// Die ausgewählte Session, sofern sie sichtbar ist (nicht in einem eingeklappten Abschnitt).
-    /// Zustand einer Zeile der Sessionliste: der laufenden Session, sonst ▲ für eine gespeicherte
-    /// Session mit ungelesener Antwort; `None` = kein Symbol.
+    /// Zustand einer Zeile der Sessionliste: nur laufende Sessions, die arbeiten, starten oder
+    /// auf eine Eingabe warten; `None` = kein Symbol.
     pub fn list_status(&self, entry: &Entry) -> Option<Status> {
-        match entry.running.and_then(|id| self.session(id)) {
-            Some(session) => Some(session.status).filter(|&s| s != Status::Exited),
-            None => self
-                .unread
-                .contains(&entry.claude_id)
-                .then_some(Status::Waiting),
-        }
+        entry
+            .running
+            .and_then(|id| self.session(id))
+            .map(|s| s.status)
+            .filter(|s| !matches!(s, Status::Idle | Status::Exited))
+    }
+
+    pub fn is_important(&self, claude_id: &str) -> bool {
+        self.important.contains(claude_id)
     }
 
     pub fn selected_entry(&self) -> Option<&Entry> {
@@ -719,20 +714,12 @@ impl App {
             self.loading(),
         );
         let mut changes = Vec::new();
-        // Schon vorher ungelesen (z. B. nach einem Neustart wiederhergestellt): kein neuer Hinweis,
-        // auch wenn der Zustand zwischendurch auf „arbeitet“ sprang.
-        let mut already_unread = HashSet::new();
         for session in &mut self.sessions {
             let before = session.status;
-            if session.is_unread() {
-                already_unread.insert(session.id);
-            }
             session.refresh();
             changes.push((session.id, before, session.status));
         }
         let statuses_changed = changes.iter().any(|&(_, before, after)| before != after);
-        changes.retain(|(id, _, _)| !already_unread.contains(id));
-        self.sync_unread();
         let switches: Vec<(SessionId, hooks::Switch)> = self
             .sessions
             .iter()
@@ -881,6 +868,9 @@ impl App {
             if let Some(group) = self.group_of.remove(&old) {
                 self.group_of.insert(new.clone(), group);
             }
+            if self.important.remove(&old) {
+                self.important.insert(new.clone());
+            }
             if let Some(note) = self.notes.remove(&old) {
                 self.notes.insert(new.clone(), note);
             }
@@ -888,9 +878,6 @@ impl App {
                 editor.target.clone_from(&new);
             }
         }
-        // Ungelesen gehört zum Gesprächsinhalt: Die alte behält ihren Stand, die geladene (bei
-        // `/clear` leer) bringt ihren eigenen mit.
-        session.set_unread(self.unread.contains(&new));
         if self.cursor == Some(Cursor::Session(old.clone())) {
             self.cursor = Some(Cursor::Session(new));
         }
@@ -919,8 +906,8 @@ impl App {
             if let Some(group) = self.group_of.remove(&old) {
                 self.group_of.insert(new.clone(), group);
             }
-            if self.unread.remove(&old) {
-                self.unread.insert(new.clone());
+            if self.important.remove(&old) {
+                self.important.insert(new.clone());
             }
             if let Some(note) = self.notes.remove(&old) {
                 self.notes.insert(new.clone(), note);
@@ -1107,10 +1094,6 @@ impl App {
                 }
                 TagKey::Show(number) => self.show_tagged(number),
             };
-        }
-        if keys::is_toggle_unread(&key) {
-            self.toggle_unread();
-            return Ok(());
         }
         if keys::is_search(&key) {
             self.start_search();
@@ -2020,6 +2003,7 @@ impl App {
                 self.resize_windows();
             }
             Action::SetGroup => self.open_group_picker(),
+            Action::ToggleImportant => self.toggle_important(),
             Action::EditNote => self.open_note_editor(),
             Action::ShowNotepad => self.show_from_menu(Pane::Notepad),
             Action::ShowTodo => self.show_from_menu(Pane::Todo),
@@ -2086,16 +2070,21 @@ impl App {
         }
     }
 
-    /// Laufende Session, auf die sich c/x beziehen: die im Fenster mit den Eingaben, sonst die in
-    /// der Liste gewählte.
-    fn context_session(&self) -> Option<SessionId> {
-        match self.windows.input_pane() {
-            Some(pane) => pane.session(),
-            None => self.selected_running(),
+    /// Ziele von Gruppe und Wichtig: die markierten Sessions (nur mit Fokus auf der Liste, in
+    /// Listenreihenfolge), sonst die Session mit Fokus.
+    fn menu_targets(&self) -> Vec<String> {
+        if self.windows.focus() == Focus::List && !self.marked.is_empty() {
+            list::flatten(&self.groups)
+                .filter(|e| self.marked.contains(&e.claude_id))
+                .map(|e| e.claude_id.clone())
+                .collect()
+        } else {
+            self.focused_claude_id().into_iter().collect()
         }
     }
 
     fn open_commands(&mut self) {
+        let targets = self.menu_targets();
         self.menu = Some(Menu::commands(&Context {
             focus: self.windows.focus(),
             windows: self.windows.occupied(),
@@ -2113,6 +2102,7 @@ impl App {
             list_hidden: self.list_hidden,
             zoomed: self.windows.zoomed().is_some(),
             marked: self.marked.len(),
+            important: !targets.is_empty() && targets.iter().all(|id| self.important.contains(id)),
             collapsed: self.selected_group().map(|g| self.is_collapsed(g)),
             any_expanded: self.groups.iter().any(|g| !self.is_collapsed(g)),
             any_collapsed: self.groups.iter().any(|g| self.is_collapsed(g)),
@@ -2123,15 +2113,7 @@ impl App {
     /// Gruppen-Dialog für die markierten Sessions (nur mit Fokus auf der Liste) bzw. die Session
     /// mit Fokus. Die Ziele werden beim Öffnen festgehalten, nicht erst bei der Auswahl.
     fn open_group_picker(&mut self) {
-        let targets: Vec<String> = if self.windows.focus() == Focus::List && !self.marked.is_empty()
-        {
-            list::flatten(&self.groups)
-                .filter(|e| self.marked.contains(&e.claude_id))
-                .map(|e| e.claude_id.clone())
-                .collect()
-        } else {
-            self.focused_claude_id().into_iter().collect()
-        };
+        let targets = self.menu_targets();
         let title = match targets.as_slice() {
             [] => return,
             [one] => {
@@ -2241,9 +2223,9 @@ impl App {
         }
         let tagged = tags::remove_session(&mut self.tags, claude_id);
         let grouped = self.group_of.remove(claude_id).is_some();
-        let unread = self.unread.remove(claude_id);
+        let important = self.important.remove(claude_id);
         let noted = self.notes.remove(claude_id).is_some();
-        if tagged || grouped || unread || noted {
+        if tagged || grouped || important || noted {
             self.save_state();
         }
         // Überholte Protokolle vor einer Verlegung gehören zur Session und gehen mit.
@@ -2427,45 +2409,24 @@ impl App {
         self.save_state();
     }
 
-    /// Ctrl+Space für die Session mit Fokus bzw. die in der Liste gewählte — läuft sie nicht,
-    /// direkt am gespeicherten Stand.
-    fn toggle_unread(&mut self) {
-        if self
-            .windows
-            .input_pane()
-            .is_some_and(|p| p.session().is_none())
-        {
+    /// Ctrl+A w: wichtig ↔ normal für die markierten Sessions bzw. die mit Fokus. Sind nicht alle
+    /// Ziele wichtig, werden alle wichtig, sonst alle normal.
+    fn toggle_important(&mut self) {
+        let targets = self.menu_targets();
+        if targets.is_empty() {
             return;
         }
-        if let Some(id) = self.context_session() {
-            if let Some(session) = self.session_mut(id) {
-                session.toggle_unread();
+        if targets.iter().all(|id| self.important.contains(id)) {
+            for id in &targets {
+                self.important.remove(id);
             }
-            self.sync_unread();
-        } else if let Some(claude_id) = self.selected_entry().map(|e| e.claude_id.clone()) {
-            if !self.unread.remove(&claude_id) {
-                self.unread.insert(claude_id);
-            }
-            self.save_state();
+        } else {
+            self.important.extend(targets);
         }
+        self.save_state();
     }
 
-    /// Übernimmt den Ungelesen-Stand der laufenden Sessions; speichert nur bei einer Änderung.
-    fn sync_unread(&mut self) {
-        let mut changed = false;
-        for session in &self.sessions {
-            changed |= if session.is_unread() {
-                self.unread.insert(session.claude_id.clone())
-            } else {
-                self.unread.remove(&session.claude_id)
-            };
-        }
-        if changed {
-            self.save_state();
-        }
-    }
-
-    /// Vergisst Nummern, Gruppen und Ungelesen-Einträge zu Sessions, deren Protokoll es nicht mehr
+    /// Vergisst Nummern, Gruppen, Wichtig-Kennzeichen und Notizen zu Sessions, deren Protokoll es nicht mehr
     /// gibt (z. B. außerhalb gelöscht oder von Claude Code aufgeräumt). Erst, wenn alle Protokolle
     /// eingelesen sind — vorher fehlen noch welche.
     fn forget_deleted(&mut self, stored: &[claude_store::StoredSession]) {
@@ -2479,7 +2440,7 @@ impl App {
         let per_session = state::PerSession {
             tags: &mut self.tags,
             groups: &mut self.group_of,
-            unread: &mut self.unread,
+            important: &mut self.important,
             notes: &mut self.notes,
         };
         if per_session.forget_unknown(known) {
@@ -2550,7 +2511,7 @@ impl App {
             recent_groups: self.recent_groups.clone(),
             superseded: self.superseded.clone(),
             collapsed: self.collapsed.clone(),
-            unread: self.unread.clone(),
+            important: self.important.clone(),
             notes: self.notes.clone(),
         };
         // Komfortfunktion: lässt sich der Zustand nicht speichern, läuft alles andere weiter.
@@ -2625,8 +2586,7 @@ impl App {
         self.next_id += 1;
         let id = self.next_id;
         let inner = layout::body(ui::windows_area(self.screen, self.list_hidden), false);
-        let unread = self.unread.contains(&claude_id);
-        let mut session = Session::spawn(
+        let session = Session::spawn(
             id,
             claude_id,
             &self.command,
@@ -2636,7 +2596,6 @@ impl App {
             inner.width.max(1),
             start_now,
         )?;
-        session.set_unread(unread);
         self.sessions.push(session);
         recent::remember(&mut self.recent, dir);
         // Die Liste ist Komfort: lässt sie sich nicht speichern, läuft die Session trotzdem.

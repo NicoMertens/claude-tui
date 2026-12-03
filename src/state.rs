@@ -1,5 +1,5 @@
 //! Fensterlayout über einen Neustart hinweg: welche Claude-Session in welchem Fenster lag und wo
-//! der Fokus war, dazu die Schnellwahl-Nummern, die eigenen Gruppen, die ungelesenen Sessions und
+//! der Fokus war, dazu die Schnellwahl-Nummern, die eigenen Gruppen, die wichtigen Sessions und
 //! die Notizen.
 //! Gespeichert als `state.json` im Konfigurationsordner. Einträge zu Sessions, deren Protokoll es
 //! nicht mehr gibt, fallen weg ([`PerSession::forget_unknown`]).
@@ -42,9 +42,9 @@ pub struct State {
     /// Eingeklappte Abschnitte der Sessionliste (Schlüssel nach `list::Heading::key`).
     #[serde(default)]
     pub collapsed: BTreeSet<String>,
-    /// Sessions mit ungelesener fertiger Antwort (Claude-IDs).
+    /// Als wichtig gekennzeichnete Sessions (Claude-IDs, Ctrl+A w).
     #[serde(default)]
-    pub unread: BTreeSet<String>,
+    pub important: BTreeSet<String>,
     /// Claude-Session-ID → Notiz (Ctrl+A t).
     #[serde(default)]
     pub notes: BTreeMap<String, String>,
@@ -67,12 +67,12 @@ pub fn load() -> State {
         .unwrap_or_default()
 }
 
-/// Was an einzelnen Claude-Sessions hängt: Schnellwahl-Nummern, Gruppen, ungelesene Antworten,
+/// Was an einzelnen Claude-Sessions hängt: Schnellwahl-Nummern, Gruppen, Wichtig-Kennzeichen,
 /// Notizen.
 pub struct PerSession<'a> {
     pub tags: &'a mut Tags,
     pub groups: &'a mut Assignments,
-    pub unread: &'a mut BTreeSet<String>,
+    pub important: &'a mut BTreeSet<String>,
     pub notes: &'a mut BTreeMap<String, String>,
 }
 
@@ -81,11 +81,18 @@ impl PerSession<'_> {
     /// geändert hat.
     pub fn forget_unknown<'k>(self, known: impl Iterator<Item = &'k str>) -> bool {
         let known: HashSet<&str> = known.collect();
-        let counts = |s: &Self| (s.tags.len(), s.groups.len(), s.unread.len(), s.notes.len());
+        let counts = |s: &Self| {
+            (
+                s.tags.len(),
+                s.groups.len(),
+                s.important.len(),
+                s.notes.len(),
+            )
+        };
         let before = counts(&self);
         self.tags.retain(|_, id| known.contains(id.as_str()));
         self.groups.retain(|id, _| known.contains(id.as_str()));
-        self.unread.retain(|id| known.contains(id.as_str()));
+        self.important.retain(|id| known.contains(id.as_str()));
         self.notes.retain(|id, _| known.contains(id.as_str()));
         counts(&self) != before
     }
@@ -113,7 +120,7 @@ mod tests {
             recent_groups: vec!["G".into()],
             superseded: BTreeMap::from([("alt".to_string(), "b".to_string())]),
             collapsed: BTreeSet::from(["dir:/x".to_string()]),
-            unread: BTreeSet::from(["a".to_string()]),
+            important: BTreeSet::from(["a".to_string()]),
             notes: BTreeMap::from([("b".to_string(), "x\ny".to_string())]),
             notepad_window: Some(0),
             todo_window: Some(2),
@@ -130,13 +137,13 @@ mod tests {
             ("a".to_string(), "G".to_string()),
             ("gone".to_string(), "G".to_string()),
         ]);
-        let mut unread = BTreeSet::from(["a".to_string(), "gone".to_string()]);
+        let mut important = BTreeSet::from(["a".to_string(), "gone".to_string()]);
         let mut notes = BTreeMap::from([("gone".to_string(), "n".to_string())]);
         let mut forget = |known: &[&str]| {
             PerSession {
                 tags: &mut tags,
                 groups: &mut groups,
-                unread: &mut unread,
+                important: &mut important,
                 notes: &mut notes,
             }
             .forget_unknown(known.iter().copied())
@@ -148,7 +155,7 @@ mod tests {
             groups,
             Assignments::from([("a".to_string(), "G".to_string())])
         );
-        assert_eq!(unread, BTreeSet::from(["a".to_string()]));
+        assert_eq!(important, BTreeSet::from(["a".to_string()]));
         assert!(notes.is_empty());
     }
 
@@ -166,8 +173,15 @@ mod tests {
         assert!(state.tags.is_empty());
         assert!(state.groups.is_empty());
         assert!(state.recent_groups.is_empty());
-        assert!(state.unread.is_empty());
+        assert!(state.important.is_empty());
         assert!(state.notes.is_empty());
         assert_eq!(state.windows, ["a"]);
+    }
+
+    #[test]
+    fn older_file_with_unread_still_loads() {
+        let text = r#"{"windows":["a"],"focus":0,"unread":["a"]}"#;
+        let state: State = serde_json::from_str(text).expect("json");
+        assert!(state.important.is_empty());
     }
 }

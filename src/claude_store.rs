@@ -31,8 +31,6 @@ pub struct StoredSession {
     pub id: String,
     pub cwd: PathBuf,
     pub title: String,
-    /// Sessionfarbe aus `/color` (z. B. `orange`); `None` = keine bzw. zurückgesetzt.
-    pub color: Option<String>,
     /// Claude-Code-Version, mit der zuletzt in die Session geschrieben wurde (z. B. `2.1.326`).
     pub version: Option<String>,
     pub modified: SystemTime,
@@ -44,7 +42,6 @@ struct Info {
     custom_title: Option<String>,
     ai_title: Option<String>,
     last_prompt: Option<String>,
-    color: Option<String>,
     version: Option<String>,
 }
 
@@ -76,7 +73,6 @@ struct Line {
     custom_title: Option<String>,
     ai_title: Option<String>,
     last_prompt: Option<String>,
-    agent_color: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -222,7 +218,6 @@ fn stored(file: &FileState) -> Option<StoredSession> {
         id: file.id.clone(),
         cwd: file.info.cwd.clone()?,
         title: one_line(file.info.title()?),
-        color: file.info.color.clone(),
         version: file.info.version.clone(),
         modified: file.modified,
     })
@@ -311,8 +306,7 @@ fn apply(info: &mut Info, mut reader: impl BufRead) -> u64 {
         let wanted = (info.cwd.is_none() && text.contains("\"cwd\""))
             || text.contains("\"custom-title\"")
             || text.contains("\"ai-title\"")
-            || text.contains("\"last-prompt\"")
-            || text.contains("\"agent-color\"");
+            || text.contains("\"last-prompt\"");
         if !wanted {
             continue;
         }
@@ -328,10 +322,6 @@ fn apply(info: &mut Info, mut reader: impl BufRead) -> u64 {
             }
             Some("ai-title") => info.ai_title = line.ai_title.or(info.ai_title.take()),
             Some("last-prompt") => info.last_prompt = line.last_prompt.or(info.last_prompt.take()),
-            // Die jeweils letzte Zeile gilt; „default“ setzt die Farbe zurück.
-            Some("agent-color") => {
-                info.color = line.agent_color.filter(|c| c != "default" && !c.is_empty())
-            }
             _ => {}
         }
     }
@@ -401,26 +391,6 @@ mod tests {
         apply_bytes(&mut info, text.as_bytes());
         assert_eq!(info.version.as_deref(), Some("2.1.326"));
         assert_eq!(version_of(r#"{"version":"not a version"}"#), None);
-    }
-
-    #[test]
-    fn last_agent_color_wins_and_default_resets() {
-        let mut info = Info::default();
-        apply_bytes(
-            &mut info,
-            b"{\"type\":\"agent-color\",\"agentColor\":\"orange\"}\n",
-        );
-        assert_eq!(info.color.as_deref(), Some("orange"));
-        apply_bytes(
-            &mut info,
-            b"{\"type\":\"agent-color\",\"agentColor\":\"blue\"}\n",
-        );
-        assert_eq!(info.color.as_deref(), Some("blue"));
-        apply_bytes(
-            &mut info,
-            b"{\"type\":\"agent-color\",\"agentColor\":\"default\"}\n",
-        );
-        assert_eq!(info.color, None);
     }
 
     #[test]

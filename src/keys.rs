@@ -15,11 +15,6 @@ pub fn is_search(key: &KeyEvent) -> bool {
     key.code == KeyCode::Char('f') && key.modifiers == KeyModifiers::CONTROL
 }
 
-/// Ctrl+Space setzt die Session mit Fokus auf gelesen bzw. ungelesen; erreicht Claude daher nie.
-pub fn is_toggle_unread(key: &KeyEvent) -> bool {
-    key.code == KeyCode::Char(' ') && key.modifiers == KeyModifiers::CONTROL
-}
-
 /// Ctrl+Enter öffnet in der Sessionliste das temporäre Fenster und schließt es wieder. Nur
 /// Windows meldet die Taste unterscheidbar; andere Terminals schicken ohne erweitertes
 /// Tastaturprotokoll ein einfaches Enter.

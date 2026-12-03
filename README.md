@@ -1,7 +1,7 @@
 # claude-tui
 
 Ein Terminal-Arbeitsplatz für mehrere Claude-Code-Sessions, geschrieben in Rust. Links eine
-Seitenleiste mit allen Sessions und ihrem Zustand (working, waiting, ready),
+Seitenleiste mit allen Sessions und ihrem Zustand (working, waiting),
 rechts bis zu vier Sessions in echten PTYs. Die Idee stammt von
 [herdr](https://github.com/ogulcancelik/herdr); Code ist nicht übernommen.
 
@@ -34,7 +34,7 @@ Details zu allem stehen in der [Bedienung](docs/bedienung.md).
   laufende zuerst (in Startreihenfolge, springen also nicht).
 - Je Session: Zustand, Titel (`/rename`, KI-Titel oder letzter Prompt), Fensternummer und Zeit seit
   der letzten Aktivität bzw. Wartezeit.
-- Titel in der Farbe aus Claudes **`/color`**.
+- **Wichtig** (`Ctrl+A w`): eigener Arbeitsstand je Session, wichtige Sessions mit orangem Titel.
 - **Eigene Gruppen** (⚑) unabhängig vom Verzeichnis.
 - **Notizen** je Session (`Ctrl+A t`): mehrzeilig unten im Fenster, `✎` in der Liste.
 - Abschnitte mit **Anzahl** der Sessions, **einklappbar** (`←`/`→`, Menü); eingeklappt zeigt die
@@ -48,15 +48,12 @@ Details zu allem stehen in der [Bedienung](docs/bedienung.md).
 
 **Zustände**
 
-- **working** (rot, animiert), **waiting** (gelb), **ready** (grau), gespeichert, **läuft
-  anderswo** (`⇄`), in der Liste und in der Fensterleiste.
+- **working** (rot, animiert), **waiting** (gelb, nur bei einer Rückfrage), gespeichert, **läuft
+  anderswo** (`⇄`), in der Liste und in der Fensterleiste; ist Claude fertig, steht kein Zustand da.
 - Zustand kommt über **Hooks** direkt von Claude Code. Die eigene `~/.claude/settings.json` bleibt
   dabei unverändert, und ohne Hook-Meldung greift eine Heuristik.
 - **Hinweis auf wartende Sessions:** Terminal-Glocke und Meldung, wenn eine Session außerhalb des
   Fokus auf dich wartet.
-- **Ungelesene Antworten:** Eine fertige Antwort bleibt **waiting**, bis du sie mit
-  `Ctrl+Space` als gelesen setzt (oder wieder als ungelesen); gilt auch für gespeicherte Sessions
-  und über einen Neustart hinweg.
 - Erkennt Sessions, die **außerhalb von claude-tui** laufen, und fragt vor dem Öffnen nach.
   Hintergrund-Sessions (`claude --bg`) verbindet es per `claude attach`.
 - Sessionwechsel in Claude (`/resume`, `/clear`, `/branch`) übernehmen Fenster und Liste.

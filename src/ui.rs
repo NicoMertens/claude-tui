@@ -567,19 +567,29 @@ fn entry_line(app: &App, entry: &Entry, selected: bool, width: usize) -> Line<'s
         Some(_) => format!(" {}", theme::NOTE_ICON),
         None => String::new(),
     };
-    // Symbol + Leerzeichen, Häkchen, Notiz, Fensterspalte, Leerzeichen + Zeit (max. 5 Zeichen).
-    let fixed = 2 + mark.chars().count() + note.chars().count() + tag.chars().count() + 4 + 6;
+    let important = app.is_important(&entry.claude_id);
+    let important_mark = important_mark(important);
+    // Symbol + Leerzeichen, Häkchen, Wichtig ohne Farben, Notiz, Fensterspalte, Leerzeichen + Zeit
+    // (max. 5 Zeichen).
+    let fixed = 2
+        + mark.chars().count()
+        + important_mark.chars().count()
+        + note.chars().count()
+        + tag.chars().count()
+        + 4
+        + 6;
     let title_width = width.saturating_sub(fixed);
     let title = head(&entry.title, title_width);
     let padding = " ".repeat(title_width.saturating_sub(title.chars().count()));
 
-    // Hat die Session per `/color` eine Farbe, trägt der Titel sie; sonst hell (laufend/gewählt)
-    // bzw. grau (gespeichert).
-    let session_color = entry.color.as_deref().and_then(theme::session_color);
-    let name_style = match session_color {
-        Some(color) => Style::default().fg(color),
-        None if session.is_some() || selected => Style::default().fg(theme::TEXT),
-        None => Style::default().fg(theme::MUTED),
+    // Wichtige Sessions tragen einen orangen Titel; sonst hell (laufend/gewählt) bzw. grau
+    // (gespeichert).
+    let name_style = if important {
+        Style::default().fg(theme::IMPORTANT)
+    } else if session.is_some() || selected {
+        Style::default().fg(theme::TEXT)
+    } else {
+        Style::default().fg(theme::MUTED)
     };
     // Die Schnellwahl-Nummer steht hinter dem Titel, vor der Fensternummer.
     let tag = match tag.trim_end() {
@@ -589,7 +599,7 @@ fn entry_line(app: &App, entry: &Entry, selected: bool, width: usize) -> Line<'s
     Line::from(vec![
         Span::styled(format!("{symbol} "), Style::default().fg(color)),
         Span::styled(mark, Style::default().fg(theme::MENU)),
-        Span::styled(format!("{title}{padding}"), name_style),
+        Span::styled(format!("{important_mark}{title}{padding}"), name_style),
         Span::styled(note, Style::default().fg(theme::NOTE)),
         Span::styled(tag, tag_style()),
         Span::styled(window, Style::default().fg(window_color)),
@@ -1011,6 +1021,15 @@ fn note_editor_spans(text: &str, cursor: Option<usize>, width: usize) -> Vec<Spa
     ]
 }
 
+/// Ohne Farben kennzeichnet `!` eine wichtige Session, sonst die Farbe des Titels.
+fn important_mark(important: bool) -> &'static str {
+    if important && colors_disabled() {
+        theme::IMPORTANT_MARK
+    } else {
+        ""
+    }
+}
+
 /// Schnellwahl-Nummer vor dem Titel (`#3 `), leer ohne Nummer.
 fn tag_label(app: &App, claude_id: &str) -> String {
     tags::number_of(&app.tags, claude_id).map_or_else(String::new, |n| format!("#{n} "))
@@ -1208,24 +1227,32 @@ fn draw_session(f: &mut Frame, app: &App, id: SessionId, chrome: &Chrome) {
         return;
     };
     let (focused, color) = (chrome.focused, chrome.color());
-    // Wie in der Liste trägt der Titel die Sessionfarbe aus `/color` und dahinter die
+    // Wie in der Liste ist der Titel einer wichtigen Session orange; dahinter die
     // Schnellwahl-Nummer.
-    let name_style = app
-        .color_of(id)
-        .as_deref()
-        .and_then(theme::session_color)
-        .map_or_else(Style::default, |c| Style::default().fg(c));
-    let title = vec![Span::styled(format!("{} ", app.title_of(id)), name_style)];
-    let (label, label_color) = theme::status_label(session.status);
-    let (symbol, _) = theme::status_symbol(Some(session.status), clock());
-    let mut plain = vec![
-        Span::styled(tag_label(app, &session.claude_id), tag_style()),
-        Span::styled("· ", Style::default().fg(color)),
-        Span::styled(
+    let important = app.is_important(&session.claude_id);
+    let name_style = if important {
+        Style::default().fg(theme::IMPORTANT)
+    } else {
+        Style::default()
+    };
+    let title = vec![Span::styled(
+        format!("{}{} ", important_mark(important), app.title_of(id)),
+        name_style,
+    )];
+    let mut plain = vec![Span::styled(
+        tag_label(app, &session.claude_id),
+        tag_style(),
+    )];
+    // Wie in der Liste: ohne Arbeit und ohne Rückfrage kein Zustand.
+    if session.status != Status::Idle {
+        let (label, label_color) = theme::status_label(session.status);
+        let (symbol, _) = theme::status_symbol(Some(session.status), clock());
+        plain.push(Span::styled("· ", Style::default().fg(color)));
+        plain.push(Span::styled(
             format!("{symbol} {label} "),
             Style::default().fg(label_color),
-        ),
-    ];
+        ));
+    }
     let scrolled = session.scroll_offset();
     if scrolled > 0 {
         plain.push(Span::styled(

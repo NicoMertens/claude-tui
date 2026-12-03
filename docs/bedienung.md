@@ -84,14 +84,18 @@ Aktivität (`now`, `5m`, `3h`, `2d`); bei einer wartenden Session ist das die Wa
 arbeiten im Hintergrund weiter. Die Liste aktualisiert sich alle 2 Sekunden.
 
 **Einklappen:** Jeder Abschnitt lässt sich einklappen; dann steht nur noch seine Überschrift da
-(Verzeichnisse zeigen `▸` statt `▾`). Läuft darin eine Session oder ist eine ungelesen, steht ihr Zustandssymbol vor der
-Überschrift — bei mehreren das dringlichste (waiting vor working vor ready). Eingeklappte Abschnitte
+(Verzeichnisse zeigen `▸` statt `▾`). Arbeitet oder wartet darin eine Session, steht ihr Zustandssymbol vor der
+Überschrift — bei mehreren das dringlichste (waiting vor working). Eingeklappte Abschnitte
 bleiben über einen Neustart erhalten. Springt man per [Schnellwahl](#schnellwahl-altzahl--ctrlzahl)
 zu einer Session darin, klappt ihr Abschnitt auf.
 
-Hat eine Session in Claude per **`/color`** eine Farbe bekommen (red, orange, yellow, green, cyan,
-blue, purple, pink), erscheint ihr Titel in dieser Farbe; `/color default` hebt das wieder auf.
-claude-tui liest dafür die letzte `agent-color`-Zeile aus dem Protokoll der Session.
+**Wichtig:** Neben dem Zustand, den Claude bestimmt, hat jede Session einen eigenen Arbeitsstand:
+wichtig oder normal. `w` im Menü schaltet die Session mit Fokus (im Fenster bzw. die in der Liste
+gewählte) bzw. — mit Fokus auf der Liste — alle markierten Sessions um; sind nicht alle markierten
+wichtig, werden alle wichtig. Wichtige Sessions haben in der Liste, in der Fensterleiste und in der
+Notizübersicht einen **orangen Titel**, ohne Farben (`NO_COLOR`) ein `!` davor. Das Kennzeichen
+bleibt über einen Neustart erhalten (`state.json`), gilt auch für gespeicherte Sessions und geht
+mit dem Löschen der Session verloren. Claudes `/color` beachtet claude-tui nicht.
 
 Rechts bis zu **4 Fenster**, jedes mit einer Session, dem [Notizblock](#notizblock), der
 [Todo-Liste](#todo-liste) oder der [Notizübersicht](#notizübersicht). Jede
@@ -124,8 +128,9 @@ Farben; die Kopfzeile und die Auswahl des Bereichs mit Fokus sind dann invertier
 ist unterstrichen, und auch die Sessionliste ist durch eine Linie abgetrennt.
 
 Die Fensterleiste zeigt Nummer, Titel und den Zustand als Text: **working** (rot), **waiting**
-(gelb), **ready** (grau) — z. B. `[1] claude-tui-rust #3 · ✻ working` (`#3` nur mit
-Schnellwahl-Nummer) — mit demselben Symbol wie in der Sessionliste. Die Sessionliste nutzt dieselben Farben.
+(gelb) — z. B. `[1] claude-tui-rust #3 · ✻ working` (`#3` nur mit
+Schnellwahl-Nummer) — mit demselben Symbol wie in der Sessionliste; ist Claude fertig, steht dort
+kein Zustand. Die Sessionliste nutzt dieselben Farben.
 Rechts in der Fensterleiste steht die Claude-Code-Version der Session (z. B. `v2.1.326`), gelesen aus
 ihrem Protokoll; sie erscheint, sobald Claude die erste Nachricht dort festgehalten hat. Gehört die
 Session zu einer Gruppe, steht davor deren Name mit ⚑ (z. B. `⚑ Kunde A · v2.1.326`).
@@ -140,10 +145,9 @@ Session zu einer Gruppe, steht davor deren Name mit ⚑ (z. B. `⚑ Kunde A · v
 | `Ctrl+A` | öffnet das Menü mittig über dem Bereich mit dem Fokus (Fenster oder Sessionliste) |
 | `Alt+1`–`Alt+9` | Schnellwahl-Nummer für die Session mit Fokus vergeben bzw. mit derselben Zahl wieder entfernen |
 | `Ctrl+1`–`Ctrl+9` | Session mit dieser Schnellwahl-Nummer zeigen |
-| `Ctrl+Space` | fertige Antwort der Session mit Fokus (bzw. der in der Liste gewählten) als gelesen setzen (aus **waiting** wird **ready**) bzw. wieder als ungelesen (siehe [Zustände](#zustände-in-der-seitenleiste)) |
 | `Ctrl+F` | [Suche in der Sessionliste](#suche-in-der-sessionliste) starten |
 
-`Ctrl+Pfeil`, `Alt+Zahl`, `Ctrl+Zahl`, `Ctrl+Space` und `Ctrl+F` erreichen Claude dadurch nie; Wortsprünge im Eingabefeld
+`Ctrl+Pfeil`, `Alt+Zahl`, `Ctrl+Zahl` und `Ctrl+F` erreichen Claude dadurch nie; Wortsprünge im Eingabefeld
 gehen über `Alt+←/→`.
 
 ### Schnellwahl (`Alt+Zahl` / `Ctrl+Zahl`)
@@ -229,8 +233,7 @@ Liegt der Inhalt schon in einem Fenster, öffnet sich kein temporäres Fenster �
 sein Fenster.
 
 Solange es offen ist, verhält es sich wie ein Fenster mit Fokus: Tasten, eingefügter Text, Mausrad
-und Klicks gehen an seinen Inhalt; bei einer Session gelten ihr auch `Alt+Zahl` (Nummer setzen) und
-`Ctrl+Leertaste` (gelesen/ungelesen). Öffnet die Notizübersicht darin eine Session, schließt es
+und Klicks gehen an seinen Inhalt; bei einer Session gilt ihr auch `Alt+Zahl` (Nummer setzen). Öffnet die Notizübersicht darin eine Session, schließt es
 sich. Geschlossen wird es mit:
 
 | Taste | Wirkung |
@@ -260,6 +263,7 @@ vom Fokus ab:
 | `r` | zuletzt geschlossene Fenster wieder öffnen (siehe unten) | wie links |
 | `x` | gewählte Session endgültig löschen; sind Sessions markiert, alle markierten | Session dieses Fensters endgültig löschen (nicht in Notizblock, Todo-Liste und Notizübersicht) |
 | `g` | gewählte Session einer [Gruppe](#gruppen) zuordnen; sind Sessions markiert, alle markierten | Session dieses Fensters einer Gruppe zuordnen (nicht in Notizblock, Todo-Liste und Notizübersicht) |
+| `w` | gewählte Session zwischen [wichtig](#aufbau) (oranger Titel) und normal umschalten („Mark important“ / „Mark normal“); sind Sessions markiert, alle markierten | Session dieses Fensters umschalten (nicht in Notizblock, Todo-Liste und Notizübersicht) |
 | `t` | [Notiz](#notizen) der gewählten Session schreiben, bearbeiten oder entfernen | Notiz der Session dieses Fensters schreiben, bearbeiten oder entfernen (nicht in Notizblock, Todo-Liste und Notizübersicht) |
 | `p` | [Notizblock](#notizblock) in einem Fenster zeigen: Fensterauswahl (ohne offenes Fenster gleich in Fenster 1) | Notizblock in diesem Fenster zeigen (ersetzt dessen Inhalt) |
 | `d` | [Todo-Liste](#todo-liste) in einem Fenster zeigen, wie `p` | Todo-Liste in diesem Fenster zeigen, wie `p` |
@@ -479,7 +483,7 @@ Notizblock; `m` im Menü zeigt sie in einem Fenster nach Wahl (aus einem Fenster
 `[N] ☷Notes (2)`.
 
 Sie zeigt die Notizen aller Sessions in der Reihenfolge der Sessionliste: je Session deren Zeile
-wie in der Liste (Zustand, Titel in der Sessionfarbe, Schnellwahl-Nummer, Fensternummer, Zeit),
+wie in der Liste (Zustand, Titel — orange, wenn wichtig —, Schnellwahl-Nummer, Fensternummer, Zeit),
 darunter eingerückt die Notiz mit allen Zeilen, lange Zeilen umbrochen. Mit Fokus auf der
 Notizübersicht:
 
@@ -538,24 +542,12 @@ claude-tui fängt dafür die Maus ab; die Markierung des Terminals selbst gibt e
 | Symbol | Farbe | Zustand | Bedeutung |
 |---|---|---|---|
 | ✻ (animiert) | rot | working | Claude bearbeitet einen Prompt oder nutzt ein Tool. |
-| ▲ | gelb | waiting | Claude fragt nach einer Freigabe (Berechtigungsdialog) oder braucht eine Eingabe — oder hat eine Antwort fertig, die noch nicht als gelesen gesetzt ist. |
-| ● | grau | ready | Claude ist fertig, die Antwort ist gelesen, es wartet auf den nächsten Prompt. |
+| ▲ | gelb | waiting | Claude fragt nach einer Freigabe (Berechtigungsdialog) oder braucht eine Eingabe. |
+| (keins) | — | fertig | Claude ist fertig und wartet auf den nächsten Prompt. |
 | (keins) | grau (Titel) | gespeichert | Läuft nicht, lässt sich fortsetzen. Endet ein Prozess von selbst, schließt sich sein Fenster und die Session steht wieder so in der Liste. |
 | ⇄ (statt Fensternummer) | orange | läuft anderswo | Ein Claude-Prozess außerhalb von claude-tui (z. B. in einem anderen Terminal) hat die Session offen. Öffnen fragt erst nach (Hintergrund-Sessions: `claude attach`, ohne Rückfrage). |
 
 Die Formen unterscheiden sich auch ohne Farbe.
-
-**Ungelesene Antworten:** Wird Claude mit einer Arbeit fertig (working → ready), steht die Session
-auf **waiting**, bis man die Antwort mit `Ctrl+Space` als gelesen setzt oder Claude wieder
-arbeitet — auch wenn die Session im Fenster mit Fokus liegt. `Ctrl+Space` auf einer Session im
-Zustand **ready** setzt sie wieder als ungelesen. Eine echte Rückfrage bleibt dagegen **waiting**,
-bis sie beantwortet ist; `Ctrl+Space` ändert daran nichts.
-
-Ungelesene Sessions stehen in `state.json` und bleiben so über einen Neustart erhalten, auch über das
-Schließen eines Fensters. Auch gespeicherte Sessions, die nicht laufen, zeigen dann ▲ in der Liste
-(sonst haben sie kein Zustandssymbol); `Ctrl+Space` auf der gewählten Zeile schaltet die Markierung
-um, ohne die Session zu öffnen. Gibt es das Protokoll einer Session nicht mehr (in claude-tui oder außerhalb gelöscht,
-von Claude Code aufgeräumt), verschwindet auch ihr Eintrag.
 
 Die Erkennung ist eine Heuristik über Ausgabe-Aktivität und Bildschirmtext, siehe
 [Architektur](architektur.md).
@@ -570,7 +562,7 @@ Hintergrund-Session öffnet es dagegen mit `claude attach`.
 
 **Sessionwechsel in Claude:** Lädt man in einem Fenster mit `/resume` eine andere Session oder
 beginnt mit `/clear` eine neue, zeigen Fensterleiste und Sessionliste kurz danach die neue Session; die vorherige steht weiter als gespeicherte Session in
-der Liste. Schnellwahl-Nummer, Gruppe und Notiz gehen bei `/clear` auf die neue Session über, bei
+der Liste. Schnellwahl-Nummer, Gruppe, Wichtig-Kennzeichen und Notiz gehen bei `/clear` auf die neue Session über, bei
 `/resume` bleiben sie bei der vorherigen. Dafür schaltet claude-tui in den Sessions, die es startet,
 Claudes Agent View ab (`disableAgentView`): `/resume` wechselt dann im selben Prozess, statt die
 Session in den Hintergrund zu verlegen, und `←` am leeren Prompt öffnet keine Agent View.
@@ -592,11 +584,11 @@ oder zu sehen ist, stellt das Terminal ein (Windows Terminal: `bellStyle`).
 
 Den Zustand meldet Claude Code selbst über **Hooks**: claude-tui startet jede Session mit
 `--settings` und eigenen Hook-Einträgen, die per HTTP an claude-tui melden (Prompt abgeschickt
-oder Tool genutzt = working, Freigabedialog = waiting, Antwort fertig = ready). Liegt für
+oder Tool genutzt = working, Freigabedialog = waiting, Antwort fertig = kein Zustand). Liegt für
 eine Session (noch) keine Meldung vor — etwa bei einem eigenen Befehl ohne Hook-Unterstützung —,
 greift die frühere Heuristik: Ausgabe in den letzten 1,5 s = working (ohne das Neuzeichnen kurz
 nach Scrollen oder Klicken mit der Maus), Rückfrage-Text auf dem
-Bildschirm („Do you want to …“) = waiting, sonst ready. Nach einer Eingabe in eine Session,
+Bildschirm („Do you want to …“) = waiting, sonst fertig. Nach einer Eingabe in eine Session,
 die gerade wartet oder arbeitet, entscheidet bis zur nächsten Meldung ebenfalls die Heuristik
 (z. B. nach einer abgelehnten Freigabe oder einem Abbruch mit `Esc`). Details in
 [Architektur](architektur.md#hooks).

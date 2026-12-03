@@ -32,6 +32,8 @@ pub enum Action {
     ToggleZoom,
     /// Gruppen-Dialog für die Session mit Fokus bzw. die markierten Sessions öffnen.
     SetGroup,
+    /// Session mit Fokus bzw. die markierten zwischen wichtig und normal umschalten.
+    ToggleImportant,
     /// Notiz-Editor für die Session mit Fokus bzw. die in der Liste gewählte öffnen.
     EditNote,
     /// Notizblock in einem Fenster zeigen (danach Fensterauswahl).
@@ -120,6 +122,11 @@ pub const GROUP: Entry = entry(
     "Group …",
     "Put the session (in the list: all marked) into a group; None removes it",
 );
+pub const IMPORTANT: Entry = entry(
+    'w',
+    "Mark important",
+    "Switch the session (in the list: all marked) between important (orange title) and normal",
+);
 pub const NOTE: Entry = entry(
     't',
     "Note …",
@@ -193,12 +200,13 @@ pub const QUIT: Entry = entry(
 );
 
 /// Alle Punkte des Befehlsmenüs in Menüreihenfolge.
-pub const ENTRIES: [&Entry; 20] = [
+pub const ENTRIES: [&Entry; 21] = [
     &NEW_SESSION,
     &CLOSE_WINDOW,
     &RECENTLY_CLOSED,
     &DELETE,
     &GROUP,
+    &IMPORTANT,
     &NOTE,
     &NOTEPAD,
     &TODO,
@@ -278,6 +286,8 @@ pub struct Context<'a> {
     pub zoomed: bool,
     /// Anzahl der in der Liste markierten Sessions.
     pub marked: usize,
+    /// Alle Ziele von Gruppe und Wichtig (markierte bzw. die Session mit Fokus) sind wichtig.
+    pub important: bool,
     /// Abschnitt der Auswahl in der Liste ist eingeklappt (`None` = keine Auswahl).
     pub collapsed: Option<bool>,
     /// Mindestens ein Abschnitt ist ausgeklappt.
@@ -299,7 +309,7 @@ impl Menu {
             })
         };
         let in_window = matches!(ctx.focus, Focus::Window(_));
-        // Gibt es eine Session, auf die sich x, g und t beziehen (im Fenster bzw. in der Liste)?
+        // Gibt es eine Session, auf die sich x, g, w und t beziehen (im Fenster bzw. in der Liste)?
         let one_session = if in_window {
             !ctx.panel_focused
         } else {
@@ -329,6 +339,16 @@ impl Menu {
             add(&GROUP, &label, Action::SetGroup);
         } else if one_session {
             add(&GROUP, GROUP.label, Action::SetGroup);
+        }
+        let target = if !in_window && ctx.marked > 0 {
+            format!("{} ", ctx.marked)
+        } else {
+            String::new()
+        };
+        if !target.is_empty() || one_session {
+            let state = if ctx.important { "normal" } else { "important" };
+            let label = format!("Mark {target}{state}");
+            add(&IMPORTANT, &label, Action::ToggleImportant);
         }
         // Gilt immer der einen Session mit Fokus bzw. Auswahl, nie den markierten.
         if one_session {
@@ -638,6 +658,7 @@ mod tests {
             list_hidden: false,
             zoomed: false,
             marked: 0,
+            important: false,
             collapsed: None,
             any_expanded: false,
             any_collapsed: false,
@@ -663,6 +684,7 @@ mod tests {
             list_hidden: false,
             zoomed: false,
             marked: 0,
+            important: false,
             collapsed: None,
             any_expanded: false,
             any_collapsed: false,
@@ -684,6 +706,7 @@ mod tests {
             list_hidden: false,
             zoomed: false,
             marked: 0,
+            important: false,
             collapsed: None,
             any_expanded: false,
             any_collapsed: false,
@@ -704,6 +727,7 @@ mod tests {
             list_hidden,
             zoomed: false,
             marked: 0,
+            important: false,
             collapsed: None,
             any_expanded: false,
             any_collapsed: false,
@@ -740,6 +764,7 @@ mod tests {
             list_hidden: false,
             zoomed,
             marked: 0,
+            important: false,
             collapsed: None,
             any_expanded: false,
             any_collapsed: false,
@@ -839,6 +864,7 @@ mod tests {
             list_hidden: false,
             zoomed: false,
             marked: 0,
+            important: false,
             collapsed: None,
             any_expanded: false,
             any_collapsed: false,
@@ -865,6 +891,7 @@ mod tests {
             list_hidden: false,
             zoomed: false,
             marked: 2,
+            important: false,
             collapsed: None,
             any_expanded: false,
             any_collapsed: false,
@@ -892,6 +919,7 @@ mod tests {
             list_hidden: false,
             zoomed: false,
             marked: 3,
+            important: false,
             collapsed: None,
             any_expanded: false,
             any_collapsed: false,
@@ -926,6 +954,7 @@ mod tests {
             list_hidden: false,
             zoomed: false,
             marked: 0,
+            important: false,
             collapsed,
             any_expanded,
             any_collapsed,
@@ -976,6 +1005,7 @@ mod tests {
             list_hidden: false,
             zoomed: false,
             marked,
+            important: false,
             collapsed: None,
             any_expanded: false,
             any_collapsed: false,
@@ -1003,6 +1033,49 @@ mod tests {
     }
 
     #[test]
+    fn important_item_names_the_state_it_switches_to() {
+        let windows = open(1);
+        let ctx = |focus, has_selection, marked, important| Context {
+            focus,
+            windows,
+            selected_has_window: false,
+            panel_focused: false,
+            has_selection,
+            update: None,
+            list_hidden: false,
+            zoomed: false,
+            marked,
+            important,
+            collapsed: None,
+            any_expanded: false,
+            any_collapsed: false,
+            recently_closed: false,
+        };
+        let label = |menu: Menu| {
+            menu.items
+                .into_iter()
+                .find(|i| i.action == Action::ToggleImportant)
+                .map(|i| format!("{} {}", i.hotkey, i.label))
+        };
+        assert_eq!(
+            label(Menu::commands(&ctx(Focus::Window(0), false, 2, false))).as_deref(),
+            Some("w Mark important")
+        );
+        assert_eq!(
+            label(Menu::commands(&ctx(Focus::List, true, 0, true))).as_deref(),
+            Some("w Mark normal")
+        );
+        assert_eq!(
+            label(Menu::commands(&ctx(Focus::List, true, 3, false))).as_deref(),
+            Some("w Mark 3 important")
+        );
+        assert_eq!(
+            label(Menu::commands(&ctx(Focus::List, false, 0, false))),
+            None
+        );
+    }
+
+    #[test]
     fn every_menu_key_is_in_the_shared_table_once() {
         let mut hotkeys: Vec<char> = ENTRIES.iter().map(|e| e.hotkey).collect();
         hotkeys.sort_unstable();
@@ -1024,6 +1097,7 @@ mod tests {
                 list_hidden: flag,
                 zoomed: flag,
                 marked,
+                important: false,
                 collapsed: None,
                 any_expanded: false,
                 any_collapsed: false,
@@ -1049,6 +1123,7 @@ mod tests {
             list_hidden: false,
             zoomed: false,
             marked: 0,
+            important: false,
             collapsed: None,
             any_expanded: false,
             any_collapsed: false,
@@ -1073,6 +1148,7 @@ mod tests {
             list_hidden: false,
             zoomed: false,
             marked: 0,
+            important: false,
             collapsed: None,
             any_expanded: false,
             any_collapsed: false,
