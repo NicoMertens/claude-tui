@@ -97,8 +97,8 @@ Notizübersicht einen **orangen Titel**, ohne Farben (`NO_COLOR`) ein `!` davor.
 bleibt über einen Neustart erhalten (`state.json`), gilt auch für gespeicherte Sessions und geht
 mit dem Löschen der Session verloren. Claudes `/color` beachtet claude-tui nicht.
 
-**Nur aktive Sessions:** `i` im Menü filtert die Sessionliste auf Sessions, die einen Zustand haben
-— Claude arbeitet (bzw. startet) oder wartet auf dich — oder die wichtig sind; Abschnitte ohne solche
+**Nur aktive Sessions:** `i` im Menü filtert die Sessionliste auf Sessions, die in einem Fenster offen
+sind, einen Zustand haben — Claude arbeitet (bzw. startet) oder wartet auf dich — oder wichtig sind; Abschnitte ohne solche
 Sessions fallen weg, eingeklappte Abschnitte zeigen ihre Treffer trotzdem. Unten in der Liste steht
 dann `▼ active only · 3 · Ctrl+A i` mit der Zahl der gezeigten Sessions; noch einmal `i` („Show all
 sessions“) zeigt wieder alle. Wird die gewählte Session fertig, bleibt sie stehen, bis die Auswahl

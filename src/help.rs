@@ -41,7 +41,8 @@ const OVERVIEW: &[Row] = &[
          of its running sessions in front of its heading.",
     ),
     Text(
-        "Ctrl+A i shows only active sessions: those that work, wait for you or are important. \
+        "Ctrl+A i shows only active sessions: those in a window, working, waiting for you or \
+         important. \
          The bottom line then reads ▼ active only; Ctrl+A i again shows all.",
     ),
     Text(

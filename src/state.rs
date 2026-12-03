@@ -26,7 +26,7 @@ pub struct State {
     /// Sessionliste ausgeblendet (fehlt in älteren Dateien = eingeblendet).
     #[serde(default)]
     pub list_hidden: bool,
-    /// Sessionliste zeigt nur Sessions mit Zustand oder wichtige (Ctrl+A i).
+    /// Sessionliste zeigt nur Sessions in Fenstern, mit Zustand oder wichtige (Ctrl+A i).
     #[serde(default)]
     pub active_only: bool,
     /// Schnellwahl-Nummer → Claude-Session-ID (Alt+Zahl / Ctrl+Zahl).

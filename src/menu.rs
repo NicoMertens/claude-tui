@@ -28,7 +28,8 @@ pub enum Action {
     Focus(Focus),
     /// Sessionliste ein- bzw. ausblenden.
     ToggleList,
-    /// Filter der Sessionliste ein- bzw. ausschalten: nur Sessions mit Zustand oder wichtige.
+    /// Filter der Sessionliste ein- bzw. ausschalten: nur Sessions in Fenstern, mit Zustand oder
+    /// wichtige.
     ToggleActiveOnly,
     /// Fenster mit Fokus auf die ganze Fensterfläche zoomen bzw. den Zoom aufheben.
     ToggleZoom,
@@ -187,7 +188,7 @@ pub const TOGGLE_LIST: Entry = entry('s', "Hide session list", "Hide or show the
 pub const ACTIVE_ONLY: Entry = entry(
     'i',
     "Show active sessions only",
-    "Filter the session list: only sessions that work, wait for you or are important; again to show all",
+    "Filter the session list: only sessions in a window, working, waiting for you or important; again to show all",
 );
 pub const TOGGLE_ZOOM: Entry = entry(
     'z',
@@ -290,7 +291,7 @@ pub struct Context<'a> {
     pub update: Option<&'a str>,
     /// Die Sessionliste ist ausgeblendet.
     pub list_hidden: bool,
-    /// Die Sessionliste zeigt nur Sessions mit Zustand oder wichtige.
+    /// Die Sessionliste zeigt nur Sessions in Fenstern, mit Zustand oder wichtige.
     pub active_only: bool,
     /// Das Fenster mit Fokus ist gezoomt.
     pub zoomed: bool,

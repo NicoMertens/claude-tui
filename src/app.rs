@@ -121,8 +121,8 @@ pub struct App {
     pub marked: HashSet<String>,
     /// Suche in der Sessionliste (Ctrl+F); `Some("")` = gestartet, noch nichts getippt.
     pub search: Option<String>,
-    /// Filter der Sessionliste (Ctrl+A i): nur Sessions mit Zustand oder wichtige; bleibt über
-    /// `state.json` erhalten.
+    /// Filter der Sessionliste (Ctrl+A i): nur Sessions in Fenstern, mit Zustand oder wichtige;
+    /// bleibt über `state.json` erhalten.
     pub active_only: bool,
     /// Schnellwahl-Nummern (Alt+Zahl vergibt, Ctrl+Zahl zeigt); bleiben über `state.json` erhalten.
     pub tags: Tags,
@@ -493,9 +493,14 @@ impl App {
         self.important.contains(claude_id)
     }
 
-    /// Zeigt der Filter (Ctrl+A i) die Session: mit Zustand (arbeitet, startet, wartet) oder wichtig.
+    /// Zeigt der Filter (Ctrl+A i) die Session: in einem Fenster, mit Zustand (arbeitet, startet,
+    /// wartet) oder wichtig.
     fn is_active(&self, entry: &Entry) -> bool {
-        self.list_status(entry).is_some() || self.is_important(&entry.claude_id)
+        entry
+            .running
+            .is_some_and(|id| self.windows.window_of(id).is_some())
+            || self.list_status(entry).is_some()
+            || self.is_important(&entry.claude_id)
     }
 
     /// Filtern Suche oder Filter die Liste? Dann gilt Einklappen nicht.
