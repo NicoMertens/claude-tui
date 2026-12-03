@@ -53,7 +53,7 @@ ratatui 0.29 (exakt 0.2.0) ausschließt — daher ratatui 0.30.
 | `hook_server.rs` | HTTP-Server auf `127.0.0.1` für die Hook-Meldungen (eine Anfrage je Event, Token im Pfad) |
 | `waiting.rs` | Hinweis auf wartende Sessions: Wechsel auf „wartet“ erkennen (außer im Fenster mit Fokus), `CLAUDE_TUI_NO_BELL` |
 | `keys.rs` | Tastendruck → xterm-Bytefolge (inkl. Application-Cursor-Mode und AltGr), `Ctrl+Pfeil` als Fokuswechsel, `Alt`/`Ctrl+Zahl` als Schnellwahl |
-| `ui.rs` | Zeichnen: Sessionliste (Menühinweis im unteren Rahmen; ausblendbar, dann Fenster in voller Breite), Fenster mit Nummer, Zustand und Fokusrahmen, Menü als blaues Overlay mittig über dem Bereich mit dem Fokus (Fenster oder Sessionliste) |
+| `ui.rs` | Zeichnen: Sessionliste (Menühinweis in der untersten Zeile; ausblendbar, dann Fenster in voller Breite), Fenster ohne Rahmen mit Kopfzeile (Nummer, Zustand, Fokus) und Trennlinie, nur das temporäre mit Rahmen, Menü als blaues Overlay mittig über dem Bereich mit dem Fokus (Fenster oder Sessionliste) |
 | `selection.rs` | eigene Mausmarkierung im Fenster (wenn das Programm die Maus nicht selbst will oder mit Alt), Wort per Doppelklick, Text für die Zwischenablage (`arboard`) |
 | `mouse.rs` | Mausereignisse im xterm-Protokoll (SGR, UTF-8, klassisch) für Programme, die die Maus einschalten — Claude Code markiert und kopiert dann selbst |
 | `install.rs` | `install` / `uninstall`: Binary an festen Ort, Benutzer-PATH (Windows über PowerShell/Registry) |
@@ -102,7 +102,7 @@ Notizblock, Todo-Liste, Notizübersicht). Jeder Inhalt passt in jede Art Fenster
   Fensters, solange es offen ist, sonst der des Fensters mit Fokus. Das temporäre Fenster belegt
   keinen Platz und zeigt nie, was schon in einem Fenster liegt (dann bekommt dieses den Fokus);
   jeder Fokuswechsel schließt es, Fokus und Zoom darunter bleiben sonst unverändert.
-- Was von der Art des Fensters abhängt (Kennung `[n]` bzw. „temporary“, Fokusrahmen, „zoomed“,
+- Was von der Art des Fensters abhängt (Kennung `[n]` bzw. „temporary“, Kopfzeile oder Rahmen, Fokus, „zoomed“,
   Hinweiszeile), baut `ui::Chrome`; die Inhalte liefern nur Titel und Inhalt.
 - Je Belang gibt es genau eine Stelle, die nach dem Inhalt verzweigt — erschöpfend, ohne `_`:
   Zeichnen (`ui::draw_windows`), Taste (`App::pane_key`), Einfügen (`on_paste`,

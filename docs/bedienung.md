@@ -59,7 +59,7 @@ claude-tui uninstall   # Programm und PATH-Eintrag entfernen (Einstellungen blei
 
 **Update-Prüfung:** Beim Start fragt claude-tui höchstens einmal am Tag im Hintergrund die GitHub-API
 nach dem neuesten Release (Zeitpunkt in `update-check.json` im Konfigurationsordner). Ist es neuer,
-zeigt der untere Rahmen der Sessionliste `vX.Y.Z available (u)`, und im Ctrl+A-Menü erscheint **`u` Update to vX.Y.Z**.
+zeigt die unterste Zeile der Sessionliste `vX.Y.Z available (u)`, und im Ctrl+A-Menü erscheint **`u` Update to vX.Y.Z**.
 Das Update lädt die Binary für die eigene Plattform, vergleicht sie mit `sha256.sum` und ersetzt die
 laufende Datei; wirksam ab dem nächsten Start (die Fenster kommen über `state.json` zurück).
 Installiert wird nie ungefragt. `CLAUDE_TUI_NO_UPDATE_CHECK=1` schaltet die Prüfung ab.
@@ -112,9 +112,14 @@ nur 2        1, 2         1, 3         1, 2, 3      1, 2, 4      1, 2, 3, 4
 
 Wird ein Fenster geschlossen, behalten die übrigen ihre Nummer und ihren Platz; die Fläche wird
 nach derselben Regel neu aufgeteilt. Welche Session in welchem Fenster liegt, bleibt über einen
-Neustart erhalten (`state.json`). Der Bereich mit dem **Fokus** (ein Fenster
-oder die Sessionliste) hat einen blauen Rahmen (`#009fda`, wie das Menü), alle anderen einen
-grauen.
+Neustart erhalten (`state.json`). Fenster und Sessionliste haben keinen Rahmen: Jeder Bereich hat oben eine
+hinterlegte Kopfzeile, nebeneinanderliegende Bereiche trennt eine dünne Linie. Beim Bereich mit dem
+**Fokus** (ein Fenster oder die Sessionliste) ist die ganze Kopfzeile blau hinterlegt wie eine
+ausgewählte Zeile (`#009fda`, wie das Menü), bei allen anderen grau mit der Kennung `[n]` auf
+eigenem Feld. Nur das temporäre Fenster hat einen Rahmen, weil es über den anderen
+schwebt. Ist `NO_COLOR` gesetzt ([no-color.org](https://no-color.org/)), erscheinen keine
+Farben; die Kopfzeile und die Auswahl des Bereichs mit Fokus sind dann invertiert, die Auswahl ohne Fokus
+ist unterstrichen.
 
 Die Fensterleiste zeigt Nummer, Titel und den Zustand als Text: **working** (rot), **waiting**
 (gelb), **ready** (grau) — z. B. `[1] claude-tui-rust #3 · ✻ working` (`#3` nur mit
@@ -222,7 +227,7 @@ einfaches `Enter` an. Dort öffnet `0` das Fenster, `Ctrl+A` und danach `Esc` sc
 Das Menü erscheint als Box mit blauem Rand mittig über dem Bereich mit dem Fokus: über dem
 fokussierten Fenster bzw. über der Sessionliste. Ist das fokussierte Fenster zu klein für das Menü,
 weicht es auf die ganze Fensterfläche aus; über der Sessionliste wird es auf deren Breite begrenzt.
-Genauso erscheinen Fensterauswahl, Löschabfrage und Verzeichnisauswahl. Der untere Rahmen der
+Genauso erscheinen Fensterauswahl, Löschabfrage und Verzeichnisauswahl. Die unterste Zeile der
 Sessionliste erinnert mit `Ctrl+A Menu` daran, wie sich das Menü öffnet. Punkte per Taste oder mit
 `↑`/`↓` und `Enter` wählen, `Esc` oder erneut `Ctrl+A` schließt. Welche Punkte erscheinen, hängt
 vom Fokus ab:
@@ -252,7 +257,7 @@ vom Fokus ab:
 mindestens einem offenen Fenster; hatte die Liste den Fokus, geht er ins Fenster ihrer Session bzw.
 ins offene Fenster mit der kleinsten Nummer). Bei ausgeblendeter Liste heißt der Punkt „Show session list“. Die Liste erscheint auch
 von selbst wieder, sobald sie den Fokus bekommt (`Ctrl+←`, `0`) oder das letzte Fenster schließt.
-Hinweise, die sonst unten in der Liste stehen, zeigt dann der untere Rahmen des Fensters mit Fokus.
+Hinweise, die sonst unten in der Liste stehen, zeigt dann rechts die Kopfzeile des Fensters mit Fokus.
 Der Zustand bleibt über einen Neustart erhalten (`state.json`).
 
 `z` zoomt wie in tmux: Das Fenster mit Fokus bekommt die ganze Fensterfläche, die übrigen Fenster
@@ -270,8 +275,8 @@ auch für `claude --resume` weg.
 **Mehrere Sessions löschen:**
 
 - **Markieren:** In der Sessionliste markiert bzw. entmarkiert `Leertaste` die gewählte Session (✓ vor
-  dem Titel) und springt zur nächsten; `Esc` hebt alle Markierungen auf. Der untere Rahmen zeigt
-  `· N marked`. Solange Sessions markiert sind, heißt `x` bei Fokus auf der Liste „Delete N
+  dem Titel) und springt zur nächsten; `Esc` hebt alle Markierungen auf. Die unterste Zeile der
+  Liste zeigt `· N marked`. Solange Sessions markiert sind, heißt `x` bei Fokus auf der Liste „Delete N
   marked“ und löscht alle markierten — laufende samt Fenster und Prozess, wie beim Einzellöschen.
 - **Nach Alter:** `o` („Delete sessions older than …“) bietet `d` 1 Tag, `w` 1 Woche, `m` 1 Monat.
   Maßgeblich ist die letzte Aktivität laut Protokoll (die Zeit in der Liste), über alle
@@ -384,7 +389,7 @@ Fensterleiste zeigt `[N] ✎ Notepad`. Es gibt nur einen Notizblock; ein zweites
 
 Der Text wird an Wortgrenzen umbrochen (kein waagerechtes Scrollen, ein Wort länger als die Zeile
 wird geteilt). Ist er länger als das Fenster, scrollt die Ansicht mit dem Cursor, und am rechten
-Rahmen erscheint eine Scrollbar. Mit Fokus auf dem Notizblock:
+Rand erscheint eine Scrollbar. Mit Fokus auf dem Notizblock:
 
 | Taste | Wirkung |
 |---|---|
@@ -431,7 +436,7 @@ Zeilen werden umbrochen und unter dem Text eingerückt. Mit Fokus auf der Todo-L
 Beim Schreiben und Bearbeiten gilt, was der [Notiz-Editor](#notizen) kennt: `Enter` übernimmt,
 `Shift+Enter` bzw. `Ctrl+J` beginnt eine neue Zeile, `Esc` bricht ab, Einfügen behält
 Zeilenumbrüche. Ein neuer Eintrag ohne Text wird verworfen; leert man einen bestehenden, wird er
-gelöscht. Unten im Rahmen stehen die wichtigsten Tasten.
+gelöscht. In der untersten Zeile stehen die wichtigsten Tasten.
 
 Ein Klick wählt einen Eintrag, ein Klick auf sein Kästchen hakt ihn ab bzw. öffnet ihn wieder, das
 Mausrad scrollt. Ein offenes Eingabefeld wird übernommen, wenn man einen anderen Eintrag anklickt
@@ -474,7 +479,7 @@ Das **Mausrad** über einem Fenster scrollt dessen Verlauf (3 Zeilen je Raste, b
 die Fensterleiste zeigt dann `↑ N lines`. Jede Eingabe in die Session springt zurück ans Ende.
 Schaltet das Programm im Fenster selbst die Maus ein, bekommt es das Rad-Ereignis durchgereicht.
 
-**Auswählen per Klick:** Ein Klick in ein Fenster (auch auf Rahmen oder Titel) gibt ihm den Fokus.
+**Auswählen per Klick:** Ein Klick in ein Fenster (auch auf die Kopfzeile) gibt ihm den Fokus.
 Ein Klick auf eine Session in der Sessionliste wählt sie aus und gibt der Liste den Fokus; ein
 **Doppelklick** darauf wirkt wie `Enter` (ins Fenster der Session springen bzw. Fensterauswahl).
 Ein Klick auf eine Überschrift wählt sie aus; ein weiterer Klick auf die gewählte Überschrift klappt

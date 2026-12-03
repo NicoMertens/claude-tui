@@ -1,10 +1,11 @@
 use ratatui::{
-    layout::{Constraint, Layout, Margin, Rect},
+    buffer::Buffer,
+    layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{
-        Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Scrollbar,
-        ScrollbarOrientation, ScrollbarState,
+        Block, BorderType, Borders, Clear, List, ListItem, ListState, Padding, Paragraph,
+        Scrollbar, ScrollbarOrientation, ScrollbarState,
     },
     Frame,
 };
@@ -64,6 +65,30 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     draw_windows(f, app);
     draw_overlay(f, app);
+    if crossterm::style::Colored::ansi_color_disabled_memoized() {
+        mark_without_colors(f.buffer_mut());
+    }
+}
+
+/// Mit `NO_COLOR` (no-color.org) gibt crossterm keine Farben aus; Fokus und Auswahl, die nur an
+/// ihrer Hinterlegung zu erkennen sind, wären dann unsichtbar. Kräftig blau Hinterlegtes (Kennung
+/// mit Fokus, Auswahl mit Fokus, Menüauswahl) wird deshalb invertiert, dezent Hinterlegtes (Auswahl
+/// ohne Fokus) unterstrichen.
+///
+/// Danach verlieren alle Zellen ihre Farben: ratatui setzt je Zelle erst die Attribute, dann die
+/// Farben, und für eine Farbe schreibt crossterm mit `NO_COLOR` ein leeres `ESC[;m` — das setzt im
+/// Terminal auch alle Attribute zurück. Ohne Farben im Puffer entfällt dieser Befehl.
+fn mark_without_colors(buf: &mut Buffer) {
+    for cell in &mut buf.content {
+        if cell.bg == theme::FOCUS {
+            cell.modifier.insert(Modifier::REVERSED);
+        } else if cell.bg == theme::SELECTED_DIM_BG {
+            cell.modifier.insert(Modifier::UNDERLINED);
+        }
+        cell.fg = Color::Reset;
+        cell.bg = Color::Reset;
+        cell.underline_color = Color::Reset;
+    }
 }
 
 fn rounded(color: Color) -> Block<'static> {
@@ -78,6 +103,48 @@ fn frame_color(focused: bool) -> Color {
         theme::FOCUS
     } else {
         theme::UNFOCUS
+    }
+}
+
+/// Hinterlegt die oberste Zeile von `area` als Kopfzeile, nachdem ihr Titel gezeichnet ist.
+/// Sessionliste und Fensterplätze haben statt eines Rahmens nur diese Zeile. Mit Fokus ist sie wie
+/// eine ausgewählte Zeile ganz blau mit dunkler Schrift (ohne Farben invertiert), sonst grau; dort
+/// behält die Kennung ihr eigenes Feld.
+fn draw_header(f: &mut Frame, area: Rect, focused: bool) {
+    let row = Rect {
+        height: area.height.min(1),
+        ..area
+    }
+    .intersection(f.area());
+    let buf = f.buffer_mut();
+    for x in row.left()..row.right() {
+        let cell = &mut buf[(x, row.y)];
+        if focused {
+            cell.set_fg(theme::SELECTED_FG).set_bg(theme::SELECTED_BG);
+        } else if cell.bg == Color::Reset {
+            cell.set_bg(theme::HEADER_BG);
+        }
+    }
+}
+
+/// Kennung vorn in der Kopfzeile: mit Fokus als blaues Feld, sonst als graues — daran ist der
+/// Fokus auch über mehrere Fenster hinweg auf einen Blick zu erkennen.
+fn header_label_style(focused: bool) -> Style {
+    let style = Style::default().add_modifier(Modifier::BOLD);
+    if focused {
+        style.fg(theme::SELECTED_FG).bg(theme::FOCUS)
+    } else {
+        style.fg(theme::TEXT).bg(theme::SEPARATOR)
+    }
+}
+
+/// Fensterplatz ohne Rahmen: links die Trennlinie, außer am linken Bildschirmrand.
+fn separated(rect: Rect) -> Block<'static> {
+    let block = Block::default().border_style(Style::default().fg(theme::SEPARATOR));
+    if rect.x > 0 {
+        block.borders(Borders::LEFT)
+    } else {
+        block
     }
 }
 
@@ -104,23 +171,27 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
     hint.push(Span::raw(" "));
 
     let focused = app.windows.active().is_none();
+    let name_style = if focused {
+        header_label_style(true)
+    } else {
+        Style::default()
+            .fg(theme::ACCENT)
+            .add_modifier(Modifier::BOLD)
+    };
     let title = vec![
+        Span::styled(" ✻ claude-tui ", name_style),
         Span::styled(
-            " ✻ claude-tui ",
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!("v{} ", update::CURRENT),
+            format!(" v{} ", update::CURRENT),
             Style::default().fg(theme::MUTED),
         ),
     ];
-    let block = rounded(frame_color(focused))
+    let block = Block::default()
+        .padding(Padding::horizontal(1))
         .title(Line::from(title))
         .title_bottom(Line::from(hint));
     let inner = block.inner(area);
     f.render_widget(block, area);
+    draw_header(f, area, focused);
 
     let width = inner.width as usize;
     let mut bottom_lines = Vec::new();
@@ -923,7 +994,7 @@ fn draw_windows(f: &mut Frame, app: &App) {
         let [_, area] = split(f.area(), app.list_hidden);
         let hint = format!(" No window open – {} n starts a session", keys::PREFIX_HINT);
         let text = Paragraph::new(Span::styled(hint, Style::default().fg(theme::MUTED)));
-        f.render_widget(text.block(rounded(theme::UNFOCUS)), area);
+        f.render_widget(text.block(separated(area).padding(Padding::top(1))), area);
     }
     for view in views {
         // Die Fensterrechtecke stammen aus der zuletzt gemeldeten Größe; ist das Terminal
@@ -957,6 +1028,7 @@ const TEMPORARY_CLOSE: &str = if cfg!(windows) {
 /// Kennung, Fokus, Zoom. Die Quellen (Session, Notizblock …) liefern nur Titel und Inhalt und
 /// fragen nie selbst nach der Art des Fensters.
 struct Chrome {
+    view: View,
     rect: Rect,
     focused: bool,
     label: String,
@@ -973,6 +1045,7 @@ impl Chrome {
             Spot::Temporary => (format!("temporary · {TEMPORARY_CLOSE}"), false),
         };
         Self {
+            view: View { rect, ..view },
             rect,
             // Unter dem temporären Fenster hat kein Fenster den Fokus (kein zweiter Cursor).
             focused: app.windows.active() == Some(view.spot),
@@ -981,19 +1054,38 @@ impl Chrome {
         }
     }
 
+    /// Farbe der Trennpunkte im Titel und der Scrollbar: am Rahmen des temporären Fensters dessen
+    /// Farbe, in der Kopfzeile gedämpft.
     fn color(&self) -> Color {
-        frame_color(self.focused)
+        if self.view.framed() {
+            frame_color(self.focused)
+        } else {
+            theme::MUTED
+        }
     }
 
-    /// Rahmen mit Kennung, fett gesetztem `title`, danach `plain` (eigene Stile) und ggf. „zoomed“;
-    /// unten der Hinweis, wenn die Sessionliste ausgeblendet ist.
+    /// Kopfzeile (bzw. Rahmen des temporären Fensters) mit Kennung, fett gesetztem `title`, danach
+    /// `plain` (eigene Stile) und ggf. „zoomed“; dazu der Hinweis, wenn die Sessionliste
+    /// ausgeblendet ist. Gezeichnet wird mit [`Self::render`].
     fn block<'a>(&self, app: &App, title: Vec<Span<'a>>, plain: Vec<Span<'a>>) -> Block<'a> {
-        let color = self.color();
-        let title_style = Style::default().fg(color).add_modifier(Modifier::BOLD);
-        let mut spans = vec![Span::styled(
-            format!(" {} ", self.label),
-            title_style.fg(theme::TEXT),
-        )];
+        let framed = self.view.framed();
+        let (label_style, title_style) = if framed {
+            let title_style = Style::default()
+                .fg(self.color())
+                .add_modifier(Modifier::BOLD);
+            (title_style.fg(theme::TEXT), title_style)
+        } else {
+            (
+                header_label_style(self.focused),
+                Style::default()
+                    .fg(theme::TEXT)
+                    .add_modifier(Modifier::BOLD),
+            )
+        };
+        let mut spans = vec![Span::styled(format!(" {} ", self.label), label_style)];
+        if !framed {
+            spans.push(Span::raw(" "));
+        }
         spans.extend(
             title
                 .into_iter()
@@ -1003,12 +1095,26 @@ impl Chrome {
         if self.zoomed {
             spans.push(Span::styled("· zoomed ", Style::default().fg(theme::MENU)));
         }
-        with_notice(
-            rounded(color).title(Line::from(spans)),
-            app,
-            self.focused,
-            self.rect,
-        )
+        let block = if framed {
+            rounded(self.color())
+        } else {
+            separated(self.rect)
+        };
+        with_notice(block.title(Line::from(spans)), app, self)
+    }
+
+    /// Zeichnet `block` über das Fenster; ohne Rahmen ist die Kopfzeile hinterlegt.
+    fn render(&self, f: &mut Frame, block: Block) {
+        f.render_widget(block, self.rect);
+        if !self.view.framed() {
+            let line = u16::from(self.rect.x > 0).min(self.rect.width);
+            let header = Rect {
+                x: self.rect.x + line,
+                width: self.rect.width - line,
+                ..self.rect
+            };
+            draw_header(f, header, self.focused);
+        }
     }
 }
 
@@ -1017,7 +1123,7 @@ fn draw_session(f: &mut Frame, app: &App, id: SessionId, chrome: &Chrome) {
     let Some(session) = app.session(id) else {
         return;
     };
-    let (rect, focused, color) = (chrome.rect, chrome.focused, chrome.color());
+    let (focused, color) = (chrome.focused, chrome.color());
     // Wie in der Liste trägt der Titel die Sessionfarbe aus `/color` und dahinter die
     // Schnellwahl-Nummer.
     let name_style = app
@@ -1062,8 +1168,8 @@ fn draw_session(f: &mut Frame, app: &App, id: SessionId, chrome: &Chrome) {
     if !right.is_empty() {
         block = block.title(Line::from(right).right_aligned());
     }
-    f.render_widget(block, rect);
-    let (inner, note_row) = app.window_content(id, rect);
+    chrome.render(f, block);
+    let (inner, note_row) = app.window_content(id, chrome.view);
     if let (Some(area), Some(note)) = (note_row, app.note_of(&session.claude_id)) {
         let lines = note_lines(note, area.width as usize, area.height as usize);
         f.render_widget(Paragraph::new(lines), area);
@@ -1101,30 +1207,37 @@ fn draw_session(f: &mut Frame, app: &App, id: SessionId, chrome: &Chrome) {
 }
 
 /// Ohne Sessionliste fehlt deren Hinweiszeile; der Hinweis steht dann unten im Fenster mit Fokus.
-fn with_notice<'a>(block: Block<'a>, app: &App, focused: bool, rect: Rect) -> Block<'a> {
-    match app.notice.as_deref().filter(|_| app.list_hidden && focused) {
-        Some(notice) => {
-            let width = (rect.width as usize).saturating_sub(4);
-            block.title_bottom(Line::from(Span::styled(
-                format!(" {} ", head(notice, width)),
-                Style::default().fg(theme::WAITING),
-            )))
-        }
-        None => block,
+fn with_notice<'a>(block: Block<'a>, app: &App, chrome: &Chrome) -> Block<'a> {
+    let Some(notice) = app
+        .notice
+        .as_deref()
+        .filter(|_| app.list_hidden && chrome.focused)
+    else {
+        return block;
+    };
+    let width = (chrome.rect.width as usize).saturating_sub(4);
+    let line = Line::from(Span::styled(
+        format!(" {} ", head(notice, width)),
+        Style::default().fg(theme::WAITING),
+    ));
+    // Ohne Rahmen ist die unterste Zeile Inhalt: der Hinweis steht dann rechts in der Kopfzeile.
+    if chrome.view.framed() {
+        block.title_bottom(line)
+    } else {
+        block.title(line.right_aligned())
     }
 }
 
 /// Fenster mit dem Notizblock: umbrochener Text, Cursor nur mit Fokus, rechts am Rahmen eine
 /// Scrollbar, sobald der Text nicht in das Fenster passt.
 fn draw_notepad(f: &mut Frame, app: &App, chrome: &Chrome) {
-    let (rect, focused, color) = (chrome.rect, chrome.focused, chrome.color());
+    let (rect, focused) = (chrome.rect, chrome.focused);
     let title = vec![Span::styled(
         format!("{} Notepad ", theme::NOTE_ICON),
         Style::default().fg(theme::NOTE),
     )];
-    let block = chrome.block(app, title, Vec::new());
-    f.render_widget(block, rect);
-    let text = layout::panel_text(rect);
+    chrome.render(f, chrome.block(app, title, Vec::new()));
+    let text = layout::panel_text(rect, chrome.view.framed());
     if text.is_empty() {
         return;
     }
@@ -1141,18 +1254,12 @@ fn draw_notepad(f: &mut Frame, app: &App, chrome: &Chrome) {
         let y = text.y + u16::try_from(row).unwrap_or(0);
         f.buffer_mut()[(x, y)].set_style(Style::default().add_modifier(Modifier::REVERSED));
     }
-    draw_scrollbar(f, rect, color, shown.total, shown.scroll, height);
+    draw_scrollbar(f, text, shown.total, shown.scroll, height);
 }
 
-/// Scrollbar auf dem rechten Rahmen, sobald `total` Zeilen nicht in `height` passen.
-fn draw_scrollbar(
-    f: &mut Frame,
-    rect: Rect,
-    color: Color,
-    total: usize,
-    scroll: usize,
-    height: usize,
-) {
+/// Scrollbar in der Spalte rechts neben der Textfläche `text`, sobald `total` Zeilen nicht in
+/// `height` passen.
+fn draw_scrollbar(f: &mut Frame, text: Rect, total: usize, scroll: usize, height: usize) {
     if total <= height {
         return;
     }
@@ -1162,10 +1269,13 @@ fn draw_scrollbar(
     let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
         .begin_symbol(None)
         .end_symbol(None)
-        .track_symbol(Some("│"))
-        .track_style(Style::default().fg(color))
+        .track_symbol(None)
         .thumb_style(Style::default().fg(theme::TEXT));
-    f.render_stateful_widget(bar, rect.inner(Margin::new(0, 1)), &mut state);
+    let column = Rect {
+        width: text.width + 1,
+        ..text
+    };
+    f.render_stateful_widget(bar, column, &mut state);
 }
 
 /// Tastenhinweise unten im Rahmen der Todo-Liste (mit Fokus): in der Liste bzw. beim Bearbeiten.
@@ -1175,7 +1285,7 @@ const TODO_EDIT_HINT: &str = "enter save · shift+enter new line · esc cancel";
 /// Fenster mit der Todo-Liste: je Eintrag Häkchen und umbrochener Text (Folgezeilen eingerückt),
 /// erledigte gedämpft und durchgestrichen; der gewählte Eintrag ist hinterlegt.
 fn draw_todo(f: &mut Frame, app: &App, chrome: &Chrome) {
-    let (rect, focused, color) = (chrome.rect, chrome.focused, chrome.color());
+    let (rect, focused) = (chrome.rect, chrome.focused);
     let todo = &app.todo;
     let counts = match todo.done_count() {
         0 => format!("({} open) ", todo.open_count()),
@@ -1203,8 +1313,8 @@ fn draw_todo(f: &mut Frame, app: &App, chrome: &Chrome) {
             Style::default().fg(theme::MUTED),
         )));
     }
-    f.render_widget(block, rect);
-    let area = layout::panel_text(rect);
+    chrome.render(f, block);
+    let area = layout::panel_text(rect, chrome.view.framed());
     if area.is_empty() {
         return;
     }
@@ -1231,7 +1341,7 @@ fn draw_todo(f: &mut Frame, app: &App, chrome: &Chrome) {
         let y = area.y + u16::try_from(row).unwrap_or(0);
         f.buffer_mut()[(x, y)].set_style(Style::default().add_modifier(Modifier::REVERSED));
     }
-    draw_scrollbar(f, rect, color, shown.total, shown.scroll, height);
+    draw_scrollbar(f, area, shown.total, shown.scroll, height);
 }
 
 /// Eine Bildschirmzeile der Todo-Liste, auf `width` aufgefüllt, damit die Hinterlegung der
@@ -1279,7 +1389,7 @@ const NOTES_HINT: &str = "enter open · 1…4 open in window";
 /// (Zustand, Titel in Sessionfarbe, Fensternummer, Zeit), darunter eingerückt die Notiz. Der
 /// gewählte Eintrag ist über alle seine Zeilen hinterlegt.
 fn draw_notes(f: &mut Frame, app: &App, chrome: &Chrome) {
-    let (rect, focused, color) = (chrome.rect, chrome.focused, chrome.color());
+    let (rect, focused) = (chrome.rect, chrome.focused);
     let items = app.note_items();
     let title = vec![
         Span::styled(
@@ -1300,8 +1410,8 @@ fn draw_notes(f: &mut Frame, app: &App, chrome: &Chrome) {
             Style::default().fg(theme::MUTED),
         )));
     }
-    f.render_widget(block, rect);
-    let area = layout::panel_text(rect);
+    chrome.render(f, block);
+    let area = layout::panel_text(rect, chrome.view.framed());
     if area.is_empty() {
         return;
     }
@@ -1352,7 +1462,7 @@ fn draw_notes(f: &mut Frame, app: &App, chrome: &Chrome) {
         })
         .collect();
     f.render_widget(Paragraph::new(lines), area);
-    draw_scrollbar(f, rect, color, shown.total, shown.scroll, height);
+    draw_scrollbar(f, area, shown.total, shown.scroll, height);
 }
 
 /// Wie [`selected_item_of`], für eine Zeile außerhalb der Sessionliste.
@@ -1378,6 +1488,19 @@ fn selected_line(line: Line<'static>, focused: bool) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn without_colors_focus_is_reversed_and_dim_selection_underlined() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 3, 1));
+        buf[(0, 0)].set_bg(theme::FOCUS);
+        buf[(1, 0)].set_bg(theme::SELECTED_DIM_BG);
+        buf[(2, 0)].set_bg(theme::HEADER_BG);
+        mark_without_colors(&mut buf);
+        assert_eq!(buf[(0, 0)].modifier, Modifier::REVERSED);
+        assert_eq!(buf[(1, 0)].modifier, Modifier::UNDERLINED);
+        assert_eq!(buf[(2, 0)].modifier, Modifier::empty());
+        assert!(buf.content.iter().all(|c| c.bg == Color::Reset));
+    }
 
     const WINDOWS: Rect = Rect::new(42, 0, 100, 40);
 

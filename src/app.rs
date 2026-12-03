@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::layout::{Margin, Position, Rect};
+use ratatui::layout::{Position, Rect};
 
 use crate::{
     claude_store::{self, Store},
@@ -67,6 +67,13 @@ pub struct View {
     pub spot: Spot,
     pub pane: Pane,
     pub rect: Rect,
+}
+
+impl View {
+    /// Nur das temporäre Fenster hat einen Rahmen: es schwebt über den anderen.
+    pub fn framed(self) -> bool {
+        self.spot == Spot::Temporary
+    }
 }
 
 #[derive(Debug, Default)]
@@ -619,24 +626,21 @@ impl App {
             .find(|v| v.rect.contains(position))
     }
 
-    /// Rechteck des Fensters, in dem `pane` gerade sichtbar ist.
-    fn rect_of(&self, pane: Pane) -> Option<Rect> {
+    /// Inhaltsfläche von `pane`, falls sichtbar.
+    fn content_of(&self, pane: Pane) -> Option<Rect> {
         self.views()
             .into_iter()
             .find(|v| v.pane == pane)
-            .map(|v| v.rect)
+            .map(|v| self.content_rect(v))
     }
 
-    /// Inhaltsfläche von `pane`, falls sichtbar.
-    fn content_of(&self, pane: Pane) -> Option<Rect> {
-        self.rect_of(pane).map(|rect| self.content_rect(pane, rect))
-    }
-
-    /// Inhaltsfläche einer Quelle im Fensterrechteck `rect`: Terminal der Session bzw. Textfläche.
-    pub fn content_rect(&self, pane: Pane, rect: Rect) -> Rect {
-        match pane {
-            Pane::Session(id) => self.window_content(id, rect).0,
-            Pane::Notepad | Pane::Todo | Pane::Notes => layout::panel_text(rect),
+    /// Inhaltsfläche des Fensters `view`: Terminal der Session bzw. Textfläche.
+    pub fn content_rect(&self, view: View) -> Rect {
+        match view.pane {
+            Pane::Session(id) => self.window_content(id, view).0,
+            Pane::Notepad | Pane::Todo | Pane::Notes => {
+                layout::panel_text(view.rect, view.framed())
+            }
         }
     }
 
@@ -690,13 +694,13 @@ impl App {
         self.notes.get(claude_id).map(String::as_str)
     }
 
-    /// Terminalfläche und Notizzeilen der Session `id` im Fensterrechteck `rect`.
-    pub fn window_content(&self, id: SessionId, rect: Rect) -> (Rect, Option<Rect>) {
+    /// Terminalfläche und Notizzeilen der Session `id` im Fenster `view`.
+    pub fn window_content(&self, id: SessionId, view: View) -> (Rect, Option<Rect>) {
         let note_lines = self
             .session(id)
             .and_then(|s| self.note_of(&s.claude_id))
             .map_or(0, |note| note.lines().count());
-        layout::window_content(rect, note_lines)
+        layout::window_content(view.rect, view.framed(), note_lines)
     }
 
     /// Hintergrundarbeit je Durchlauf der Hauptschleife. Liefert, ob sich etwas Sichtbares geändert
@@ -1372,8 +1376,7 @@ impl App {
                 self.selection = None;
                 self.dragging = false;
                 self.activate(view.spot);
-                let text =
-                    Some(self.content_rect(pane, view.rect)).filter(|r| r.contains(position));
+                let text = Some(self.content_rect(view)).filter(|r| r.contains(position));
                 if let (Some(text), MouseButton::Left) = (text, button) {
                     let cell = cell_in(text, position);
                     let (row, col) = (cell.row.into(), cell.col.into());
@@ -1460,7 +1463,7 @@ impl App {
     fn window_at(&self, position: Position) -> Option<(Spot, SessionId, Cell)> {
         let view = self.view_at(position)?;
         let id = view.pane.session()?;
-        let term = self.content_rect(view.pane, view.rect);
+        let term = self.content_rect(view);
         Some((view.spot, id, cell_in(term, position)))
     }
 
@@ -2461,7 +2464,7 @@ impl App {
     /// Fenster und beim Zoom verdeckte behalten ihre letzte Größe.
     fn resize_windows(&mut self) {
         for view in self.views() {
-            let content = self.content_rect(view.pane, view.rect);
+            let content = self.content_rect(view);
             self.pane_resize(view.pane, content);
         }
     }
@@ -2524,7 +2527,7 @@ impl App {
         hooks::clear(&claude_id);
         self.next_id += 1;
         let id = self.next_id;
-        let inner = ui::windows_area(self.screen, self.list_hidden).inner(Margin::new(1, 1));
+        let inner = layout::body(ui::windows_area(self.screen, self.list_hidden), false);
         let unread = self.unread.contains(&claude_id);
         let mut session = Session::spawn(
             id,

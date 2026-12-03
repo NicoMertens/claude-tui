@@ -25,7 +25,7 @@ Details zu allem stehen in der [Bedienung](docs/bedienung.md).
 - **Notizblock** (`Ctrl+A p`): freier Text unabhängig von den Sessions, in einem Fenster nach Wahl,
   mit Zeilenumbruch und Scrollbar; steht als `✎ Notepad (Zeilen)` ganz oben in der Sessionliste
   und wird automatisch gespeichert.
-- Fokuswechsel mit `Ctrl+Pfeil`, Fokus erkennbar am blauen Rahmen.
+- Fokuswechsel mit `Ctrl+Pfeil`, Fokus erkennbar an der blau hinterlegten Kopfzeile.
 - Der Hintergrund ist der des Terminals, also derselbe wie in Claude Code.
 
 **Sessionliste**

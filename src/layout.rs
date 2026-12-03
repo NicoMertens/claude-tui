@@ -72,18 +72,46 @@ pub fn temporary(area: Rect) -> Rect {
 /// Höchstens so viele Notizzeilen stehen unten im Fenster.
 pub const NOTE_MAX_ROWS: usize = 5;
 
-/// Textfläche des Notizblocks bzw. der Todo-Liste im Fensterrechteck `rect`: innerhalb des Rahmens je eine Spalte
-/// Abstand links und rechts. Die Scrollbar liegt auf dem rechten Rahmen, damit der Umbruch nicht
-/// davon abhängt, ob sie gerade zu sehen ist.
-pub fn panel_text(rect: Rect) -> Rect {
-    rect.inner(Margin::new(2, 1))
+/// Spalten links in einem Fensterplatz, der nicht am linken Bildschirmrand liegt: die Trennlinie
+/// zum Nachbarn (bzw. zur Sessionliste) und eine Spalte Abstand.
+pub const SEPARATOR_WIDTH: u16 = 2;
+
+/// Innenfläche eines Fensters im Rechteck `rect`. Ein Fensterplatz hat keinen Rahmen, nur oben
+/// seine Kopfzeile und links — außer am linken Bildschirmrand — die Trennlinie. Das temporäre
+/// Fenster schwebt über den anderen und behält deshalb rundum einen Rahmen (`framed`).
+pub fn body(rect: Rect, framed: bool) -> Rect {
+    if framed {
+        return rect.inner(Margin::new(1, 1));
+    }
+    let left = if rect.x > 0 { SEPARATOR_WIDTH } else { 0 }.min(rect.width);
+    Rect {
+        x: rect.x + left,
+        y: rect.y + rect.height.min(1),
+        width: rect.width - left,
+        height: rect.height.saturating_sub(1),
+    }
+}
+
+/// Textfläche des Notizblocks, der Todo-Liste bzw. der Notizübersicht im Fensterrechteck `rect`.
+/// Rechts bleibt eine Spalte für die Scrollbar frei, damit der Umbruch nicht davon abhängt, ob sie
+/// gerade zu sehen ist; unten eine Zeile für die Tastenhinweise (beim Rahmen liegen sie auf ihm).
+pub fn panel_text(rect: Rect, framed: bool) -> Rect {
+    if framed {
+        return rect.inner(Margin::new(2, 1));
+    }
+    let body = body(rect, false);
+    Rect {
+        width: body.width.saturating_sub(1),
+        height: body.height.saturating_sub(1),
+        ..body
+    }
 }
 
 /// Innenfläche eines Fensters: der Teil für das Terminal der Session und darunter `note_lines`
 /// Notizzeilen — höchstens [`NOTE_MAX_ROWS`] und höchstens ein Drittel der Höhe, damit Claude
 /// genug Platz behält. Bleibt keine Zeile übrig, entfällt die Notiz.
-pub fn window_content(rect: Rect, note_lines: usize) -> (Rect, Option<Rect>) {
-    let inner = rect.inner(Margin::new(1, 1));
+pub fn window_content(rect: Rect, framed: bool, note_lines: usize) -> (Rect, Option<Rect>) {
+    let inner = body(rect, framed);
     let rows = note_lines
         .min(NOTE_MAX_ROWS)
         .min(usize::from(inner.height) / 3);
@@ -257,16 +285,31 @@ mod tests {
     #[test]
     fn note_takes_the_last_inner_rows() {
         let rect = Rect::new(10, 5, 30, 12);
-        let inner = Rect::new(11, 6, 28, 10);
-        assert_eq!(window_content(rect, 0), (inner, None));
-        let (term, note) = window_content(rect, 2);
-        assert_eq!(term, Rect::new(11, 6, 28, 8));
-        assert_eq!(note, Some(Rect::new(11, 14, 28, 2)));
-        let height = |rect, lines| window_content(rect, lines).1.map(|r| r.height);
+        let inner = Rect::new(12, 6, 28, 11);
+        assert_eq!(window_content(rect, false, 0), (inner, None));
+        let (term, note) = window_content(rect, false, 2);
+        assert_eq!(term, Rect::new(12, 6, 28, 9));
+        assert_eq!(note, Some(Rect::new(12, 15, 28, 2)));
+        let height = |rect, lines| window_content(rect, false, lines).1.map(|r| r.height);
         assert_eq!(height(rect, 9), Some(3), "höchstens ein Drittel");
         let tall = Rect::new(0, 0, 30, 50);
         assert_eq!(height(tall, 9), Some(NOTE_MAX_ROWS as u16));
-        assert_eq!(height(Rect::new(0, 0, 30, 4), 1), None, "zu niedrig");
+        assert_eq!(height(Rect::new(0, 0, 30, 3), 1), None, "zu niedrig");
+    }
+
+    #[test]
+    fn body_leaves_room_for_header_separator_or_frame() {
+        let rect = Rect::new(10, 5, 30, 12);
+        assert_eq!(body(rect, false), Rect::new(12, 6, 28, 11));
+        assert_eq!(body(rect, true), Rect::new(11, 6, 28, 10));
+        // Am linken Bildschirmrand gibt es keinen Nachbarn und damit keine Trennlinie.
+        assert_eq!(
+            body(Rect::new(0, 0, 30, 12), false),
+            Rect::new(0, 1, 30, 11)
+        );
+        assert_eq!(body(Rect::new(10, 5, 1, 0), false), Rect::new(11, 5, 0, 0));
+        assert_eq!(panel_text(rect, false), Rect::new(12, 6, 27, 10));
+        assert_eq!(panel_text(rect, true), Rect::new(12, 6, 26, 10));
     }
 
     #[test]

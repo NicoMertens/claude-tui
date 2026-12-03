@@ -6,10 +6,15 @@ use crate::session::Status;
 
 /// Claude-Orange, die Akzentfarbe des Themes.
 pub const ACCENT: Color = Color::Rgb(0xD9, 0x77, 0x57);
-/// Rahmen und Titel des Bereichs mit Fokus — dasselbe Blau wie die Menübox.
+/// Kennzeichnet den Bereich mit Fokus: seine ganze Kopfzeile (bzw. Rahmen des temporären
+/// Fensters) — dasselbe Blau wie die Menübox.
 pub const FOCUS: Color = Color::Rgb(0x00, 0x9F, 0xDA);
-/// Rahmen und Titel aller anderen Bereiche (grau).
+/// Rahmen des temporären Fensters ohne Fokus (grau).
 pub const UNFOCUS: Color = Color::Rgb(0x6B, 0x68, 0x64);
+/// Kopfzeile der Bereiche ohne Fokus (die mit Fokus ist hinterlegt wie eine Auswahl).
+pub const HEADER_BG: Color = Color::Rgb(0x2A, 0x28, 0x26);
+/// Trennlinie zwischen Sessionliste und Fenstern bzw. zwischen nebeneinanderliegenden Fenstern.
+pub const SEPARATOR: Color = Color::Rgb(0x3D, 0x3A, 0x37);
 /// Hintergrund der TUI: der Standardhintergrund des Terminals, denselben nutzt Claude Code. So
 /// gehen Rand und Sessionfenster ohne Farbsprung ineinander über.
 pub const BG: Color = Color::Reset;
