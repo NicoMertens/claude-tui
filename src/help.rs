@@ -48,7 +48,8 @@ const OVERVIEW: &[Row] = &[
     Text(
         "Each row shows state, title, a ✎ if it has a note, quick number (#3), window number \
          ([1]) and the time since the last activity. An important session (Ctrl+A w) has an \
-         orange title (without colours a ! in front).",
+         orange title (without colours a ! in front); a /color in Claude marks it important, \
+         /color default normal.",
     ),
     Heading("Windows"),
     Text(

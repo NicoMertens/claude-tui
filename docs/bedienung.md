@@ -95,7 +95,13 @@ gewählte) bzw. — mit Fokus auf der Liste — alle markierten Sessions um; sin
 wichtig, werden alle wichtig. Wichtige Sessions haben in der Liste, in der Fensterleiste und in der
 Notizübersicht einen **orangen Titel**, ohne Farben (`NO_COLOR`) ein `!` davor. Das Kennzeichen
 bleibt über einen Neustart erhalten (`state.json`), gilt auch für gespeicherte Sessions und geht
-mit dem Löschen der Session verloren. Claudes `/color` beachtet claude-tui nicht.
+mit dem Löschen der Session verloren.
+
+Auch Claudes **`/color`** setzt das Kennzeichen, damit z. B. ein Review-Skill eine Session markieren
+kann: Jede Farbe macht die Session wichtig, `/color default` macht sie normal. Es zählt nur der
+Wechsel — wer danach mit `w` umschaltet, behält seinen Stand bis zum nächsten `/color`. Farben, die
+beim Start von claude-tui schon gesetzt waren, ändern nichts. claude-tui liest dafür die
+`agent-color`-Zeilen aus dem Protokoll der Session (alle 2 s); die Farbe selbst zeigt es nicht.
 
 **Nur aktive Sessions:** `i` im Menü filtert die Sessionliste auf Sessions, die in einem Fenster offen
 sind, einen Zustand haben — Claude arbeitet (bzw. startet) oder wartet auf dich — oder wichtig sind; Abschnitte ohne solche

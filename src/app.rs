@@ -195,6 +195,9 @@ pub struct App {
     store: Store,
     /// Hintergrund-Thread, der die Protokolle beim Start einliest; bis dahin gilt der Cache.
     store_load: Option<Receiver<Store>>,
+    /// Farbe aus `/color` je Claude-ID, wie zuletzt gesehen; `None`, bis alle Protokolle
+    /// eingelesen sind. Ein Wechsel setzt das Wichtig-Kennzeichen (siehe [`color_switches`]).
+    seen_colors: Option<HashMap<String, Option<String>>>,
     /// Fensterlayout, das erst nach dem Einlesen wiederhergestellt werden kann (Sessions fehlen
     /// im Cache).
     pending_restore: Option<State>,
@@ -283,6 +286,7 @@ impl App {
             recent: recent::load(),
             store,
             store_load,
+            seen_colors: None,
             pending_restore: None,
             last_scan: Instant::now(),
             last_cache_save: Instant::now(),
@@ -1009,6 +1013,7 @@ impl App {
         self.ended.retain(|(_, at)| at.elapsed() < ENDED_GRACE);
         let mut stored = self.store.sessions();
         self.forget_deleted(&stored);
+        self.follow_colors(&stored);
         // Das Protokoll vor der Verlegung ist eine überholte Kopie der laufenden Session.
         stored.retain(|s| !self.superseded.contains_key(&s.id));
         let own: HashSet<&str> = running
@@ -2486,9 +2491,38 @@ impl App {
         self.save_state();
     }
 
-    /// Vergisst Nummern, Gruppen, Wichtig-Kennzeichen und Notizen zu Sessions, deren Protokoll es nicht mehr
-    /// gibt (z. B. außerhalb gelöscht oder von Claude Code aufgeräumt). Erst, wenn alle Protokolle
-    /// eingelesen sind — vorher fehlen noch welche.
+    /// Übernimmt einen Wechsel der `/color`-Farbe ins Wichtig-Kennzeichen: eine Farbe macht die
+    /// Session wichtig, `/color default` normal. Erst, wenn alle Protokolle eingelesen sind; der
+    /// Stand beim Start gilt als gesehen, damit er ein mit Ctrl+A w gesetztes Kennzeichen nicht
+    /// überschreibt.
+    fn follow_colors(&mut self, stored: &[claude_store::StoredSession]) {
+        if self.store_load.is_some() {
+            return;
+        }
+        let Some(seen) = self.seen_colors.as_mut() else {
+            let initial = stored
+                .iter()
+                .map(|s| (s.id.clone(), s.color.clone()))
+                .collect();
+            self.seen_colors = Some(initial);
+            return;
+        };
+        let mut changed = false;
+        for (id, important) in color_switches(seen, stored) {
+            changed |= if important {
+                self.important.insert(id)
+            } else {
+                self.important.remove(&id)
+            };
+        }
+        if changed {
+            self.save_state();
+        }
+    }
+
+    /// Vergisst Nummern, Gruppen, Wichtig-Kennzeichen und Notizen zu Sessions, deren Protokoll es
+    /// nicht mehr gibt (z. B. außerhalb gelöscht oder von Claude Code aufgeräumt). Erst, wenn alle
+    /// Protokolle eingelesen sind — vorher fehlen noch welche.
     fn forget_deleted(&mut self, stored: &[claude_store::StoredSession]) {
         if self.store_load.is_some() {
             return;
@@ -2668,6 +2702,27 @@ impl App {
 
 /// Liest die Protokolle im Hintergrund ein (ab dem Stand des Caches), damit das erste Bild nicht
 /// darauf wartet.
+/// Sessions, deren `/color` seit dem letzten Aufruf gewechselt hat, mit dem neuen Wichtig-Stand
+/// (`true` = eine Farbe, `false` = zurückgesetzt); merkt sich die Farben in `seen`. Eine Session,
+/// die erst nach dem Start auftaucht, zählt nur mit einer Farbe.
+fn color_switches(
+    seen: &mut HashMap<String, Option<String>>,
+    stored: &[claude_store::StoredSession],
+) -> Vec<(String, bool)> {
+    let mut switches = Vec::new();
+    for session in stored {
+        let before = seen.insert(session.id.clone(), session.color.clone());
+        let switched = match before {
+            Some(before) => before != session.color,
+            None => session.color.is_some(),
+        };
+        if switched {
+            switches.push((session.id.clone(), session.color.is_some()));
+        }
+    }
+    switches
+}
+
 fn spawn_store_load() -> Option<Receiver<Store>> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
@@ -2709,6 +2764,49 @@ fn note_items<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn colored(id: &str, color: Option<&str>) -> claude_store::StoredSession {
+        claude_store::StoredSession {
+            id: id.to_string(),
+            cwd: PathBuf::from("/x"),
+            title: id.to_string(),
+            color: color.map(str::to_string),
+            version: None,
+            modified: SystemTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn only_color_changes_switch_important() {
+        let mut seen = HashMap::from([
+            ("a".to_string(), None),
+            ("b".to_string(), Some("orange".to_string())),
+        ]);
+        // Unverändert: nichts, auch nicht für die schon gefärbte Session.
+        let same = [colored("a", None), colored("b", Some("orange"))];
+        assert!(color_switches(&mut seen, &same).is_empty());
+        // Farbe gesetzt, Farbe zurückgesetzt, neue Session mit und ohne Farbe.
+        let changed = [
+            colored("a", Some("green")),
+            colored("b", None),
+            colored("c", Some("blue")),
+            colored("d", None),
+        ];
+        assert_eq!(
+            color_switches(&mut seen, &changed),
+            [
+                ("a".to_string(), true),
+                ("b".to_string(), false),
+                ("c".to_string(), true)
+            ]
+        );
+        // Farbwechsel zwischen zwei Farben bleibt wichtig.
+        let recolored = [colored("a", Some("red"))];
+        assert_eq!(
+            color_switches(&mut seen, &recolored),
+            [("a".to_string(), true)]
+        );
+    }
 
     #[test]
     fn list_click_finds_rows_but_nothing_outside() {

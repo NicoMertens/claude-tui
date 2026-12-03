@@ -34,7 +34,8 @@ Details zu allem stehen in der [Bedienung](docs/bedienung.md).
   laufende zuerst (in Startreihenfolge, springen also nicht).
 - Je Session: Zustand, Titel (`/rename`, KI-Titel oder letzter Prompt), Fensternummer und Zeit seit
   der letzten Aktivität bzw. Wartezeit.
-- **Wichtig** (`Ctrl+A w`): eigener Arbeitsstand je Session, wichtige Sessions mit orangem Titel.
+- **Wichtig** (`Ctrl+A w` oder Claudes `/color`): eigener Arbeitsstand je Session, wichtige
+  Sessions mit orangem Titel.
 - **Eigene Gruppen** (⚑) unabhängig vom Verzeichnis.
 - **Notizen** je Session (`Ctrl+A t`): mehrzeilig unten im Fenster, `✎` in der Liste.
 - Abschnitte mit **Anzahl** der Sessions, **einklappbar** (`←`/`→`, Menü); eingeklappt zeigt die
