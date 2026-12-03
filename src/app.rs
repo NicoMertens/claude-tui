@@ -195,9 +195,9 @@ pub struct App {
     store: Store,
     /// Hintergrund-Thread, der die Protokolle beim Start einliest; bis dahin gilt der Cache.
     store_load: Option<Receiver<Store>>,
-    /// Farbe aus `/color` je Claude-ID, wie zuletzt gesehen; `None`, bis alle Protokolle
-    /// eingelesen sind. Ein Wechsel setzt das Wichtig-Kennzeichen (siehe [`color_switches`]).
-    seen_colors: Option<HashMap<String, Option<String>>>,
+    /// Farbe aus `/color` je Claude-ID, wie zuletzt gesehen (nur gefärbte, persistiert). Ein
+    /// Wechsel setzt das Wichtig-Kennzeichen (siehe [`color_switches`]).
+    seen_colors: BTreeMap<String, String>,
     /// Fensterlayout, das erst nach dem Einlesen wiederhergestellt werden kann (Sessions fehlen
     /// im Cache).
     pending_restore: Option<State>,
@@ -286,7 +286,7 @@ impl App {
             recent: recent::load(),
             store,
             store_load,
-            seen_colors: None,
+            seen_colors: BTreeMap::new(),
             pending_restore: None,
             last_scan: Instant::now(),
             last_cache_save: Instant::now(),
@@ -312,6 +312,7 @@ impl App {
         app.superseded = std::mem::take(&mut saved.superseded);
         app.collapsed = std::mem::take(&mut saved.collapsed);
         app.important = std::mem::take(&mut saved.important);
+        app.seen_colors = std::mem::take(&mut saved.colors);
         app.notes = std::mem::take(&mut saved.notes);
         // Fehlt eine der Sessions im Cache (erster Start, neue Session), erst nach dem Einlesen.
         let known = saved
@@ -2492,32 +2493,25 @@ impl App {
     }
 
     /// Übernimmt einen Wechsel der `/color`-Farbe ins Wichtig-Kennzeichen: eine Farbe macht die
-    /// Session wichtig, `/color default` normal. Erst, wenn alle Protokolle eingelesen sind; der
-    /// Stand beim Start gilt als gesehen, damit er ein mit Ctrl+A w gesetztes Kennzeichen nicht
-    /// überschreibt.
+    /// Session wichtig, `/color default` normal. Erst, wenn alle Protokolle eingelesen sind. Die
+    /// gesehenen Farben liegen in `state.json`: so zählen auch Wechsel, während claude-tui nicht
+    /// lief, und eine unveränderte Farbe überschreibt kein mit Ctrl+A w gesetztes Kennzeichen.
     fn follow_colors(&mut self, stored: &[claude_store::StoredSession]) {
         if self.store_load.is_some() {
             return;
         }
-        let Some(seen) = self.seen_colors.as_mut() else {
-            let initial = stored
-                .iter()
-                .map(|s| (s.id.clone(), s.color.clone()))
-                .collect();
-            self.seen_colors = Some(initial);
+        let switches = color_switches(&mut self.seen_colors, stored);
+        if switches.is_empty() {
             return;
-        };
-        let mut changed = false;
-        for (id, important) in color_switches(seen, stored) {
-            changed |= if important {
-                self.important.insert(id)
+        }
+        for (id, important) in switches {
+            if important {
+                self.important.insert(id);
             } else {
-                self.important.remove(&id)
-            };
+                self.important.remove(&id);
+            }
         }
-        if changed {
-            self.save_state();
-        }
+        self.save_state();
     }
 
     /// Vergisst Nummern, Gruppen, Wichtig-Kennzeichen und Notizen zu Sessions, deren Protokoll es
@@ -2535,6 +2529,7 @@ impl App {
             tags: &mut self.tags,
             groups: &mut self.group_of,
             important: &mut self.important,
+            colors: &mut self.seen_colors,
             notes: &mut self.notes,
         };
         if per_session.forget_unknown(known) {
@@ -2607,6 +2602,7 @@ impl App {
             superseded: self.superseded.clone(),
             collapsed: self.collapsed.clone(),
             important: self.important.clone(),
+            colors: self.seen_colors.clone(),
             notes: self.notes.clone(),
         };
         // Komfortfunktion: lässt sich der Zustand nicht speichern, läuft alles andere weiter.
@@ -2702,21 +2698,21 @@ impl App {
 
 /// Liest die Protokolle im Hintergrund ein (ab dem Stand des Caches), damit das erste Bild nicht
 /// darauf wartet.
-/// Sessions, deren `/color` seit dem letzten Aufruf gewechselt hat, mit dem neuen Wichtig-Stand
-/// (`true` = eine Farbe, `false` = zurückgesetzt); merkt sich die Farben in `seen`. Eine Session,
-/// die erst nach dem Start auftaucht, zählt nur mit einer Farbe.
+/// Sessions, deren `/color` sich gegenüber `seen` geändert hat, mit dem neuen Wichtig-Stand
+/// (`true` = eine Farbe, `false` = zurückgesetzt); merkt sich die Farben in `seen`. Eine noch nie
+/// gesehene Session zählt nur mit einer Farbe — auch eine, die schon vor dem ersten Start gefärbt
+/// war.
 fn color_switches(
-    seen: &mut HashMap<String, Option<String>>,
+    seen: &mut BTreeMap<String, String>,
     stored: &[claude_store::StoredSession],
 ) -> Vec<(String, bool)> {
     let mut switches = Vec::new();
     for session in stored {
-        let before = seen.insert(session.id.clone(), session.color.clone());
-        let switched = match before {
-            Some(before) => before != session.color,
-            None => session.color.is_some(),
+        let before = match &session.color {
+            Some(color) => seen.insert(session.id.clone(), color.clone()),
+            None => seen.remove(&session.id),
         };
-        if switched {
+        if before != session.color {
             switches.push((session.id.clone(), session.color.is_some()));
         }
     }
@@ -2778,10 +2774,7 @@ mod tests {
 
     #[test]
     fn only_color_changes_switch_important() {
-        let mut seen = HashMap::from([
-            ("a".to_string(), None),
-            ("b".to_string(), Some("orange".to_string())),
-        ]);
+        let mut seen = BTreeMap::from([("b".to_string(), "orange".to_string())]);
         // Unverändert: nichts, auch nicht für die schon gefärbte Session.
         let same = [colored("a", None), colored("b", Some("orange"))];
         assert!(color_switches(&mut seen, &same).is_empty());

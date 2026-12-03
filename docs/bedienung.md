@@ -99,8 +99,10 @@ mit dem Löschen der Session verloren.
 
 Auch Claudes **`/color`** setzt das Kennzeichen, damit z. B. ein Review-Skill eine Session markieren
 kann: Jede Farbe macht die Session wichtig, `/color default` macht sie normal. Es zählt nur der
-Wechsel — wer danach mit `w` umschaltet, behält seinen Stand bis zum nächsten `/color`. Farben, die
-beim Start von claude-tui schon gesetzt waren, ändern nichts. claude-tui liest dafür die
+Wechsel gegenüber der zuletzt gesehenen Farbe — wer danach mit `w` umschaltet, behält seinen Stand
+bis zum nächsten `/color`, auch über einen Neustart hinweg. Die gesehenen Farben stehen in
+`state.json`; so zählen auch Farben, die gesetzt wurden, während claude-tui nicht lief, und beim
+ersten Start werden alle schon gefärbten Sessions wichtig. claude-tui liest dafür die
 `agent-color`-Zeilen aus dem Protokoll der Session (alle 2 s); die Farbe selbst zeigt es nicht.
 
 **Nur aktive Sessions:** `i` im Menü filtert die Sessionliste auf Sessions, die in einem Fenster offen
