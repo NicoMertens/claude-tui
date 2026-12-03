@@ -113,13 +113,15 @@ nur 2        1, 2         1, 3         1, 2, 3      1, 2, 4      1, 2, 3, 4
 Wird ein Fenster geschlossen, behalten die übrigen ihre Nummer und ihren Platz; die Fläche wird
 nach derselben Regel neu aufgeteilt. Welche Session in welchem Fenster liegt, bleibt über einen
 Neustart erhalten (`state.json`). Fenster und Sessionliste haben keinen Rahmen: Jeder Bereich hat oben eine
-hinterlegte Kopfzeile, nebeneinanderliegende Bereiche trennt eine dünne Linie. Beim Bereich mit dem
-**Fokus** (ein Fenster oder die Sessionliste) ist die ganze Kopfzeile blau hinterlegt wie eine
-ausgewählte Zeile (`#009fda`, wie das Menü), bei allen anderen grau mit der Kennung `[n]` auf
-eigenem Feld. Nur das temporäre Fenster hat einen Rahmen, weil es über den anderen
+hinterlegte Kopfzeile. Die Sessionliste hebt sich durch einen etwas helleren Hintergrund ab,
+Fenster neben- und untereinander trennt eine dünne Linie. Beim Bereich mit dem
+**Fokus** (ein Fenster oder die Sessionliste) ist die ganze Kopfzeile blau hinterlegt (`#009fda`,
+wie der Rand des Menüs), bei allen anderen grau mit der Kennung `[n]` auf eigenem Feld.
+Ausgewählte Zeilen (Sessionliste, Todo, Notizen, Menüs) sind im Bereich mit Fokus halb so hell
+blau hinterlegt (`#00506d`) und behalten ihre Textfarben, ohne Fokus dezent grau. Nur das temporäre Fenster hat einen Rahmen, weil es über den anderen
 schwebt. Ist `NO_COLOR` gesetzt ([no-color.org](https://no-color.org/)), erscheinen keine
 Farben; die Kopfzeile und die Auswahl des Bereichs mit Fokus sind dann invertiert, die Auswahl ohne Fokus
-ist unterstrichen.
+ist unterstrichen, und auch die Sessionliste ist durch eine Linie abgetrennt.
 
 Die Fensterleiste zeigt Nummer, Titel und den Zustand als Text: **working** (rot), **waiting**
 (gelb), **ready** (grau) — z. B. `[1] claude-tui-rust #3 · ✻ working` (`#3` nur mit

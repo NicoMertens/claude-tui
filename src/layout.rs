@@ -76,13 +76,25 @@ pub const NOTE_MAX_ROWS: usize = 5;
 /// zum Nachbarn (bzw. zur Sessionliste) und eine Spalte Abstand.
 pub const SEPARATOR_WIDTH: u16 = 2;
 
+/// Fensterplatz `rect` ohne die Zeile der waagrechten Trennlinie, die über jedem Fenster steht,
+/// das nicht ganz oben liegt (das obere Fenster derselben Spalte liegt darüber).
+pub fn below_separator(rect: Rect) -> Rect {
+    let top = u16::from(rect.y > 0).min(rect.height);
+    Rect {
+        y: rect.y + top,
+        height: rect.height - top,
+        ..rect
+    }
+}
+
 /// Innenfläche eines Fensters im Rechteck `rect`. Ein Fensterplatz hat keinen Rahmen, nur oben
-/// seine Kopfzeile und links — außer am linken Bildschirmrand — die Trennlinie. Das temporäre
+/// seine Kopfzeile, darüber bzw. links — außer am Bildschirmrand — die Trennlinien. Das temporäre
 /// Fenster schwebt über den anderen und behält deshalb rundum einen Rahmen (`framed`).
 pub fn body(rect: Rect, framed: bool) -> Rect {
     if framed {
         return rect.inner(Margin::new(1, 1));
     }
+    let rect = below_separator(rect);
     let left = if rect.x > 0 { SEPARATOR_WIDTH } else { 0 }.min(rect.width);
     Rect {
         x: rect.x + left,
@@ -285,10 +297,10 @@ mod tests {
     #[test]
     fn note_takes_the_last_inner_rows() {
         let rect = Rect::new(10, 5, 30, 12);
-        let inner = Rect::new(12, 6, 28, 11);
+        let inner = Rect::new(12, 7, 28, 10);
         assert_eq!(window_content(rect, false, 0), (inner, None));
         let (term, note) = window_content(rect, false, 2);
-        assert_eq!(term, Rect::new(12, 6, 28, 9));
+        assert_eq!(term, Rect::new(12, 7, 28, 8));
         assert_eq!(note, Some(Rect::new(12, 15, 28, 2)));
         let height = |rect, lines| window_content(rect, false, lines).1.map(|r| r.height);
         assert_eq!(height(rect, 9), Some(3), "höchstens ein Drittel");
@@ -300,15 +312,15 @@ mod tests {
     #[test]
     fn body_leaves_room_for_header_separator_or_frame() {
         let rect = Rect::new(10, 5, 30, 12);
-        assert_eq!(body(rect, false), Rect::new(12, 6, 28, 11));
+        assert_eq!(body(rect, false), Rect::new(12, 7, 28, 10));
         assert_eq!(body(rect, true), Rect::new(11, 6, 28, 10));
-        // Am linken Bildschirmrand gibt es keinen Nachbarn und damit keine Trennlinie.
+        // Am Bildschirmrand gibt es keinen Nachbarn und damit keine Trennlinie.
         assert_eq!(
             body(Rect::new(0, 0, 30, 12), false),
             Rect::new(0, 1, 30, 11)
         );
         assert_eq!(body(Rect::new(10, 5, 1, 0), false), Rect::new(11, 5, 0, 0));
-        assert_eq!(panel_text(rect, false), Rect::new(12, 6, 27, 10));
+        assert_eq!(panel_text(rect, false), Rect::new(12, 7, 27, 9));
         assert_eq!(panel_text(rect, true), Rect::new(12, 6, 26, 10));
     }
 

@@ -11,9 +11,13 @@ pub const ACCENT: Color = Color::Rgb(0xD9, 0x77, 0x57);
 pub const FOCUS: Color = Color::Rgb(0x00, 0x9F, 0xDA);
 /// Rahmen des temporären Fensters ohne Fokus (grau).
 pub const UNFOCUS: Color = Color::Rgb(0x6B, 0x68, 0x64);
+/// Hintergrund der Sessionliste: etwas heller als das Terminal, so hebt sie sich ohne Trennlinie
+/// von den Fenstern ab.
+pub const SIDEBAR_BG: Color = Color::Rgb(0x18, 0x17, 0x16);
 /// Kopfzeile der Bereiche ohne Fokus (die mit Fokus ist hinterlegt wie eine Auswahl).
 pub const HEADER_BG: Color = Color::Rgb(0x2A, 0x28, 0x26);
-/// Trennlinie zwischen Sessionliste und Fenstern bzw. zwischen nebeneinanderliegenden Fenstern.
+/// Trennlinie zwischen nebeneinanderliegenden Fenstern (ohne Farben auch neben der Sessionliste)
+/// und Feld der Kennung in Kopfzeilen ohne Fokus.
 pub const SEPARATOR: Color = Color::Rgb(0x3D, 0x3A, 0x37);
 /// Hintergrund der TUI: der Standardhintergrund des Terminals, denselben nutzt Claude Code. So
 /// gehen Rand und Sessionfenster ohne Farbsprung ineinander über.
@@ -22,13 +26,12 @@ pub const BG: Color = Color::Reset;
 pub const ON_ACCENT: Color = Color::Rgb(0x1A, 0x19, 0x18);
 /// Rand, Titel und Auswahl des Menüs (eigene Box unter der Sessionliste).
 pub const MENU: Color = Color::Rgb(0x00, 0x9F, 0xDA);
-/// Hintergrund der ausgewählten Zeile in der Sessionliste, solange sie den Fokus hat: dasselbe
-/// Blau wie der Fokusrahmen.
-pub const SELECTED_BG: Color = FOCUS;
+/// Hintergrund der ausgewählten Zeile überall (Sessionliste, Todo, Notizen, Menüs), solange ihr
+/// Bereich den Fokus hat: das Blau der Kopfzeile mit Fokus, halb so hell. So hebt sich die Kopfzeile
+/// von der Auswahl ab, und die Zeile behält ihre Textfarben.
+pub const SELECTED_BG: Color = Color::Rgb(0x00, 0x50, 0x6D);
 /// Hintergrund der ausgewählten Zeile, wenn ein Fenster den Fokus hat.
 pub const SELECTED_DIM_BG: Color = Color::Rgb(0x33, 0x2D, 0x29);
-/// Schrift der ausgewählten Zeile: dunkel, damit sie auf dem Blau lesbar bleibt.
-pub const SELECTED_FG: Color = ON_ACCENT;
 pub const TEXT: Color = Color::Rgb(0xEC, 0xE9, 0xE4);
 pub const MUTED: Color = Color::Rgb(0x8C, 0x88, 0x82);
 

@@ -65,9 +65,14 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     draw_windows(f, app);
     draw_overlay(f, app);
-    if crossterm::style::Colored::ansi_color_disabled_memoized() {
+    if colors_disabled() {
         mark_without_colors(f.buffer_mut());
     }
+}
+
+/// `NO_COLOR` ist gesetzt: crossterm gibt keine Farben aus (dieselbe Regel wie dort).
+fn colors_disabled() -> bool {
+    crossterm::style::Colored::ansi_color_disabled_memoized()
 }
 
 /// Mit `NO_COLOR` (no-color.org) gibt crossterm keine Farben aus; Fokus und Auswahl, die nur an
@@ -80,7 +85,7 @@ pub fn draw(f: &mut Frame, app: &App) {
 /// Terminal auch alle Attribute zurück. Ohne Farben im Puffer entfällt dieser Befehl.
 fn mark_without_colors(buf: &mut Buffer) {
     for cell in &mut buf.content {
-        if cell.bg == theme::FOCUS {
+        if cell.bg == theme::FOCUS || cell.bg == theme::SELECTED_BG {
             cell.modifier.insert(Modifier::REVERSED);
         } else if cell.bg == theme::SELECTED_DIM_BG {
             cell.modifier.insert(Modifier::UNDERLINED);
@@ -109,7 +114,7 @@ fn frame_color(focused: bool) -> Color {
 /// Hinterlegt die oberste Zeile von `area` als Kopfzeile, nachdem ihr Titel gezeichnet ist.
 /// Sessionliste und Fensterplätze haben statt eines Rahmens nur diese Zeile. Mit Fokus ist sie wie
 /// eine ausgewählte Zeile ganz blau mit dunkler Schrift (ohne Farben invertiert), sonst grau; dort
-/// behält die Kennung ihr eigenes Feld.
+/// behält die Kennung ihr eigenes Feld (siehe [`header_label_style`]).
 fn draw_header(f: &mut Frame, area: Rect, focused: bool) {
     let row = Rect {
         height: area.height.min(1),
@@ -120,8 +125,8 @@ fn draw_header(f: &mut Frame, area: Rect, focused: bool) {
     for x in row.left()..row.right() {
         let cell = &mut buf[(x, row.y)];
         if focused {
-            cell.set_fg(theme::SELECTED_FG).set_bg(theme::SELECTED_BG);
-        } else if cell.bg == Color::Reset {
+            cell.set_fg(theme::ON_ACCENT).set_bg(theme::FOCUS);
+        } else if cell.bg != theme::SEPARATOR {
             cell.set_bg(theme::HEADER_BG);
         }
     }
@@ -132,19 +137,65 @@ fn draw_header(f: &mut Frame, area: Rect, focused: bool) {
 fn header_label_style(focused: bool) -> Style {
     let style = Style::default().add_modifier(Modifier::BOLD);
     if focused {
-        style.fg(theme::SELECTED_FG).bg(theme::FOCUS)
+        style.fg(theme::ON_ACCENT).bg(theme::FOCUS)
     } else {
         style.fg(theme::TEXT).bg(theme::SEPARATOR)
     }
 }
 
-/// Fensterplatz ohne Rahmen: links die Trennlinie, außer am linken Bildschirmrand.
-fn separated(rect: Rect) -> Block<'static> {
+/// Fensterplatz ohne Rahmen: links die Trennlinie zum Nachbarfenster. Am linken Bildschirmrand
+/// fehlt sie, neben der Sessionliste ebenso — die trennt ihr hellerer Hintergrund; nur ohne Farben
+/// bleibt die Linie dort. Ihre Spalte bleibt in jedem Fall frei (siehe `layout::body`).
+fn has_left_line(app: &App, rect: Rect) -> bool {
+    let beside_list = !app.list_hidden && rect.x == SIDEBAR_WIDTH;
+    rect.x > 0 && (!beside_list || colors_disabled())
+}
+
+/// Block eines Fensterplatzes ohne Rahmen, mit der Trennlinie links, falls `left_line`.
+fn separated(left_line: bool) -> Block<'static> {
     let block = Block::default().border_style(Style::default().fg(theme::SEPARATOR));
-    if rect.x > 0 {
+    if left_line {
         block.borders(Borders::LEFT)
     } else {
         block
+    }
+}
+
+/// Waagrechte Trennlinie über einem Fensterplatz, der nicht ganz oben liegt; trifft sie links auf
+/// die senkrechte Linie, beginnt sie mit `├`.
+fn draw_top_separator(f: &mut Frame, rect: Rect, left_line: bool) {
+    let style = Style::default().fg(theme::SEPARATOR);
+    let buf = f.buffer_mut();
+    for x in rect.left()..rect.right() {
+        let symbol = if x == rect.x && left_line {
+            "├"
+        } else {
+            "─"
+        };
+        buf[(x, rect.y)].set_symbol(symbol).set_style(style);
+    }
+}
+
+/// Wo eine waagrechte Trennlinie rechts auf die senkrechte Linie des Nachbarfensters stößt, wird
+/// daraus `┤` bzw. — beginnt dort die Linie des Nachbarn — `┼`. Erst nach allen Fensterplätzen
+/// möglich, weil der Nachbar später gezeichnet werden kann.
+fn join_separators(f: &mut Frame, views: &[View]) {
+    let screen = f.area();
+    for view in views.iter().filter(|v| !v.framed() && v.rect.y > 0) {
+        let at = (view.rect.right(), view.rect.y);
+        if at.0 >= screen.right() || at.1 >= screen.bottom() {
+            continue;
+        }
+        let cell = &mut f.buffer_mut()[at];
+        match cell.symbol() {
+            "│" => {
+                cell.set_symbol("┤");
+            }
+            "├" => {
+                cell.set_symbol("┼");
+            }
+            _ => {}
+        }
     }
 }
 
@@ -190,7 +241,7 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
         .title(Line::from(title))
         .title_bottom(Line::from(hint));
     let inner = block.inner(area);
-    f.render_widget(block, area);
+    f.render_widget(block.style(Style::default().bg(theme::SIDEBAR_BG)), area);
     draw_header(f, area, focused);
 
     let width = inner.width as usize;
@@ -246,12 +297,13 @@ fn muted(text: &str) -> Line<'static> {
     ))
 }
 
-/// Zeile über die ganze Breite, ausgewählt in der Menüfarbe hinterlegt.
+/// Zeile über die ganze Breite, ausgewählt hinterlegt wie jede Auswahl.
 fn selectable(text: String, selected: bool, width: usize) -> Line<'static> {
+    let style = Style::default().fg(theme::TEXT);
     let style = if selected {
-        Style::default().fg(theme::ON_ACCENT).bg(theme::MENU)
+        style.bg(theme::SELECTED_BG)
     } else {
-        Style::default().fg(theme::TEXT)
+        style
     };
     Line::from(Span::styled(format!("{text:<width$}"), style))
 }
@@ -432,29 +484,10 @@ fn heading_line(app: &App, group: &Group, width: usize) -> Line<'static> {
     ])
 }
 
-/// Ausgewählte Zeile. Mit Fokus auf der Liste blau hinterlegt und alle Teile in dunkler Schrift
-/// (auch farbige Titel und Symbole, die auf dem Blau sonst schlecht lesbar wären); ohne Fokus
-/// dezent hinterlegt in den normalen Farben.
+/// Ausgewählte Zeile in ihren normalen Farben: mit Fokus auf der Liste dunkelblau hinterlegt, sonst
+/// dezent.
 fn selected_item_of(line: Line<'static>, focused: bool) -> ListItem<'static> {
-    let row = Style::default().bg(if focused {
-        theme::SELECTED_BG
-    } else {
-        theme::SELECTED_DIM_BG
-    });
-    let line = if focused {
-        let style = Style::default()
-            .fg(theme::SELECTED_FG)
-            .bg(theme::SELECTED_BG);
-        Line::from(
-            line.spans
-                .into_iter()
-                .map(|span| span.patch_style(style))
-                .collect::<Vec<_>>(),
-        )
-    } else {
-        line
-    };
-    ListItem::new(line).style(row)
+    ListItem::new(selected_line(line, focused)).style(selected_style(focused))
 }
 
 /// Dringlichster Zustand der laufenden Sessions eines Abschnitts: wartet vor arbeitet vor bereit.
@@ -994,9 +1027,12 @@ fn draw_windows(f: &mut Frame, app: &App) {
         let [_, area] = split(f.area(), app.list_hidden);
         let hint = format!(" No window open – {} n starts a session", keys::PREFIX_HINT);
         let text = Paragraph::new(Span::styled(hint, Style::default().fg(theme::MUTED)));
-        f.render_widget(text.block(separated(area).padding(Padding::top(1))), area);
+        f.render_widget(
+            text.block(separated(has_left_line(app, area)).padding(Padding::top(1))),
+            area,
+        );
     }
-    for view in views {
+    for view in &views {
         // Die Fensterrechtecke stammen aus der zuletzt gemeldeten Größe; ist das Terminal
         // inzwischen kleiner, nur den sichtbaren Teil zeichnen.
         let rect = view.rect.intersection(f.area());
@@ -1004,8 +1040,11 @@ fn draw_windows(f: &mut Frame, app: &App) {
             continue;
         }
         if view.spot == Spot::Temporary {
+            // Das temporäre Fenster kommt zuletzt und verdeckt die Kreuzungen darunter.
+            join_separators(f, &views);
             f.render_widget(Clear, rect);
         }
+        let view = *view;
         let chrome = Chrome::of(app, view, rect);
         match view.pane {
             Pane::Session(id) => draw_session(f, app, id, &chrome),
@@ -1013,6 +1052,9 @@ fn draw_windows(f: &mut Frame, app: &App) {
             Pane::Todo => draw_todo(f, app, &chrome),
             Pane::Notes => draw_notes(f, app, &chrome),
         }
+    }
+    if !views.iter().any(|v| v.spot == Spot::Temporary) {
+        join_separators(f, &views);
     }
 }
 
@@ -1031,6 +1073,8 @@ struct Chrome {
     view: View,
     rect: Rect,
     focused: bool,
+    /// Senkrechte Trennlinie links (nur Fensterplätze, siehe [`has_left_line`]).
+    left_line: bool,
     label: String,
     zoomed: bool,
 }
@@ -1049,6 +1093,7 @@ impl Chrome {
             rect,
             // Unter dem temporären Fenster hat kein Fenster den Fokus (kein zweiter Cursor).
             focused: app.windows.active() == Some(view.spot),
+            left_line: has_left_line(app, rect),
             label,
             zoomed,
         }
@@ -1098,23 +1143,30 @@ impl Chrome {
         let block = if framed {
             rounded(self.color())
         } else {
-            separated(self.rect)
+            separated(self.left_line)
         };
         with_notice(block.title(Line::from(spans)), app, self)
     }
 
-    /// Zeichnet `block` über das Fenster; ohne Rahmen ist die Kopfzeile hinterlegt.
+    /// Zeichnet `block` über das Fenster; ohne Rahmen ist die Kopfzeile hinterlegt und ein Fenster,
+    /// das nicht ganz oben liegt, durch eine waagrechte Linie abgetrennt.
     fn render(&self, f: &mut Frame, block: Block) {
-        f.render_widget(block, self.rect);
-        if !self.view.framed() {
-            let line = u16::from(self.rect.x > 0).min(self.rect.width);
-            let header = Rect {
-                x: self.rect.x + line,
-                width: self.rect.width - line,
-                ..self.rect
-            };
-            draw_header(f, header, self.focused);
+        if self.view.framed() {
+            f.render_widget(block, self.rect);
+            return;
         }
+        let area = layout::below_separator(self.rect);
+        if area.y > self.rect.y {
+            draw_top_separator(f, self.rect, self.left_line);
+        }
+        f.render_widget(block, area);
+        let line = u16::from(area.x > 0).min(area.width);
+        let header = Rect {
+            x: area.x + line,
+            width: area.width - line,
+            ..area
+        };
+        draw_header(f, header, self.focused);
     }
 }
 
@@ -1352,22 +1404,20 @@ fn todo_row(line: crate::todo::Line, focused: bool, width: usize) -> Line<'stati
         Some(false) => (theme::OPEN_ICON, theme::TEXT),
         None => (" ", theme::TEXT),
     };
-    let mut text_style = if line.done && !line.editing {
+    let text_style = if line.done && !line.editing {
         Style::default()
             .fg(theme::MUTED)
             .add_modifier(Modifier::CROSSED_OUT)
     } else {
         Style::default().fg(theme::TEXT)
     };
-    let mut mark_style = Style::default().fg(mark_color);
+    let mark_style = Style::default().fg(mark_color);
     let mut row_style = Style::default();
-    // Wie in der Sessionliste: blau mit dunkler Schrift nur mit Fokus, sonst dezent hinterlegt.
-    // Das Eingabefeld bleibt dezent, damit der Cursor erkennbar ist.
+    // Wie in der Sessionliste: blau nur mit Fokus, sonst dezent hinterlegt. Das Eingabefeld bleibt
+    // dezent, damit der Cursor erkennbar ist.
     if line.selected {
         if focused && !line.editing {
             row_style = row_style.bg(theme::SELECTED_BG);
-            text_style = text_style.fg(theme::SELECTED_FG);
-            mark_style = mark_style.fg(theme::SELECTED_FG);
         } else {
             row_style = row_style.bg(theme::SELECTED_DIM_BG);
         }
@@ -1465,24 +1515,26 @@ fn draw_notes(f: &mut Frame, app: &App, chrome: &Chrome) {
     draw_scrollbar(f, area, shown.total, shown.scroll, height);
 }
 
-/// Wie [`selected_item_of`], für eine Zeile außerhalb der Sessionliste.
-fn selected_line(line: Line<'static>, focused: bool) -> Line<'static> {
-    let (fg, bg) = if focused {
-        (Some(theme::SELECTED_FG), theme::SELECTED_BG)
+/// Hinterlegung der ausgewählten Zeile: mit Fokus dunkelblau, sonst dezent.
+fn selected_style(focused: bool) -> Style {
+    Style::default().bg(if focused {
+        theme::SELECTED_BG
     } else {
-        (None, theme::SELECTED_DIM_BG)
-    };
-    let mut style = Style::default().bg(bg);
-    if let Some(fg) = fg {
-        style = style.fg(fg);
-    }
+        theme::SELECTED_DIM_BG
+    })
+}
+
+/// Ausgewählte Zeile in ihren normalen Farben, über die ganze Breite hinterlegt: mit Fokus
+/// dunkelblau, sonst dezent.
+fn selected_line(line: Line<'static>, focused: bool) -> Line<'static> {
+    let style = selected_style(focused);
     Line::from(
         line.spans
             .into_iter()
             .map(|span| span.patch_style(style))
             .collect::<Vec<_>>(),
     )
-    .style(Style::default().bg(bg))
+    .style(style)
 }
 
 #[cfg(test)]
