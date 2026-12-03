@@ -121,6 +121,9 @@ pub struct App {
     pub marked: HashSet<String>,
     /// Suche in der Sessionliste (Ctrl+F); `Some("")` = gestartet, noch nichts getippt.
     pub search: Option<String>,
+    /// Filter der Sessionliste (Ctrl+A i): nur Sessions mit Zustand oder wichtige; bleibt über
+    /// `state.json` erhalten.
+    pub active_only: bool,
     /// Schnellwahl-Nummern (Alt+Zahl vergibt, Ctrl+Zahl zeigt); bleiben über `state.json` erhalten.
     pub tags: Tags,
     /// Eigene Gruppen je Claude-ID; bleiben über `state.json` erhalten.
@@ -243,6 +246,7 @@ impl App {
             collapsed: BTreeSet::new(),
             marked: HashSet::new(),
             search: None,
+            active_only: false,
             tags: Tags::new(),
             group_of: Assignments::new(),
             important: BTreeSet::new(),
@@ -377,6 +381,7 @@ impl App {
         };
         self.set_focus(focus);
         self.set_list_hidden(saved.list_hidden);
+        self.active_only = saved.active_only;
         let mut order: Vec<SessionId> = self
             .windows
             .open()
@@ -488,6 +493,53 @@ impl App {
         self.important.contains(claude_id)
     }
 
+    /// Zeigt der Filter (Ctrl+A i) die Session: mit Zustand (arbeitet, startet, wartet) oder wichtig.
+    fn is_active(&self, entry: &Entry) -> bool {
+        self.list_status(entry).is_some() || self.is_important(&entry.claude_id)
+    }
+
+    /// Filtern Suche oder Filter die Liste? Dann gilt Einklappen nicht.
+    pub fn filtering(&self) -> bool {
+        self.search_query().is_some() || self.active_only
+    }
+
+    /// Sichtbare Zeilen der Sessionliste nach Einklappen, Suche und Filter. Die gewählte Session
+    /// bleibt trotz Filter stehen, damit die Auswahl nicht verschwindet, wenn Claude fertig wird.
+    pub fn list_rows(&self) -> Vec<Row<'_>> {
+        let keep = |e: &Entry| {
+            self.is_active(e)
+                || matches!(&self.cursor, Some(Cursor::Session(id)) if *id == e.claude_id)
+        };
+        let keep: Option<&dyn Fn(&Entry) -> bool> =
+            if self.active_only { Some(&keep) } else { None };
+        list::rows(&self.groups, &self.collapsed, self.search_query(), keep)
+    }
+
+    /// Ctrl+A i: Filter ein bzw. aus. Beim Einschalten rückt die Auswahl von einer Session ohne
+    /// Zustand auf die erste gezeigte — sonst bliebe sie als einzige ohne Zustand stehen.
+    fn toggle_active_only(&mut self) {
+        self.active_only = !self.active_only;
+        if self.active_only {
+            let selected = self.selected_entry().is_some_and(|e| !self.is_active(e));
+            if selected {
+                let keep = |e: &Entry| self.is_active(e);
+                let first = list::rows(
+                    &self.groups,
+                    &self.collapsed,
+                    self.search_query(),
+                    Some(&keep),
+                )
+                .iter()
+                .find(|r| matches!(r, Row::Entry(_)))
+                .map(Row::cursor);
+                if let Some(first) = first {
+                    self.cursor = Some(first);
+                }
+            }
+        }
+        self.save_state();
+    }
+
     pub fn selected_entry(&self) -> Option<&Entry> {
         match self.visible_cursor()? {
             Cursor::Session(id) => list::flatten(&self.groups).find(|e| e.claude_id == id),
@@ -501,13 +553,11 @@ impl App {
         match self.cursor.as_ref()? {
             Cursor::Session(id) => {
                 let key = list::group_with(&self.groups, id)?.heading.key();
-                Some(
-                    if self.search_query().is_none() && self.collapsed.contains(&key) {
-                        Cursor::Heading(key)
-                    } else {
-                        Cursor::Session(id.clone())
-                    },
-                )
+                Some(if !self.filtering() && self.collapsed.contains(&key) {
+                    Cursor::Heading(key)
+                } else {
+                    Cursor::Session(id.clone())
+                })
             }
             other @ (Cursor::Heading(_) | Cursor::Notepad | Cursor::Todo | Cursor::Notes) => {
                 Some(other.clone())
@@ -527,7 +577,15 @@ impl App {
     /// Springt zur Überschrift des vorigen (`delta` < 0) bzw. nächsten Abschnitts. Steht die
     /// Auswahl auf einer Session, führt der Sprung nach oben zuerst auf ihre eigene Überschrift.
     fn jump_section(&mut self, delta: isize) {
-        let keys: Vec<String> = self.groups.iter().map(|g| g.heading.key()).collect();
+        // Nur Abschnitte, die die (ggf. gefilterte) Liste zeigt.
+        let keys: Vec<String> = self
+            .list_rows()
+            .iter()
+            .filter_map(|r| match r {
+                Row::Heading(g) => Some(g.heading.key()),
+                Row::Entry(_) => None,
+            })
+            .collect();
         let Some(last) = keys.len().checked_sub(1) else {
             return;
         };
@@ -985,7 +1043,7 @@ impl App {
                 _ => None,
             };
             // Ersatz: die erste sichtbare Session, erst wenn alles eingeklappt ist eine Überschrift.
-            let rows = list::rows(&self.groups, &self.collapsed, self.search_query());
+            let rows = self.list_rows();
             let first = rows
                 .iter()
                 .find(|r| matches!(r, Row::Entry(_)))
@@ -1653,9 +1711,7 @@ impl App {
     /// Steht die Auswahl in den sichtbaren (ggf. gefilterten) Zeilen der Liste?
     fn cursor_is_listed(&self) -> bool {
         let visible = self.visible_cursor();
-        list::rows(&self.groups, &self.collapsed, self.search_query())
-            .iter()
-            .any(|r| Some(r.cursor()) == visible)
+        self.list_rows().iter().any(|r| Some(r.cursor()) == visible)
     }
 
     /// Nach einer Änderung des Suchbegriffs: Fällt die Auswahl aus der gefilterten Liste, rückt sie
@@ -1664,7 +1720,8 @@ impl App {
         if self.search_query().is_none() || self.cursor_is_listed() {
             return;
         }
-        let first = list::rows(&self.groups, &self.collapsed, self.search_query())
+        let first = self
+            .list_rows()
             .iter()
             .find(|r| matches!(r, Row::Entry(_)))
             .map(Row::cursor);
@@ -1834,11 +1891,7 @@ impl App {
         let rows: Vec<Cursor> = extras
             .iter()
             .cloned()
-            .chain(
-                list::rows(&self.groups, &self.collapsed, self.search_query())
-                    .iter()
-                    .map(Row::cursor),
-            )
+            .chain(self.list_rows().iter().map(Row::cursor))
             .collect();
         let visible = self.visible_cursor();
         let current = rows
@@ -1997,6 +2050,7 @@ impl App {
             Action::Cancel => {}
             Action::Focus(focus) => self.set_focus(focus),
             Action::ToggleList => self.set_list_hidden(!self.list_hidden),
+            Action::ToggleActiveOnly => self.toggle_active_only(),
             Action::ToggleZoom => {
                 let zoom = self.windows.zoomed().is_none();
                 self.windows.set_zoomed(zoom);
@@ -2100,6 +2154,7 @@ impl App {
                 .filter(|_| self.update_install.is_none())
                 .map(|u| u.version.as_str()),
             list_hidden: self.list_hidden,
+            active_only: self.active_only,
             zoomed: self.windows.zoomed().is_some(),
             marked: self.marked.len(),
             important: !targets.is_empty() && targets.iter().all(|id| self.important.contains(id)),
@@ -2506,6 +2561,7 @@ impl App {
                 Focus::List => None,
             },
             list_hidden: self.list_hidden,
+            active_only: self.active_only,
             tags: self.tags.clone(),
             groups: self.group_of.clone(),
             recent_groups: self.recent_groups.clone(),

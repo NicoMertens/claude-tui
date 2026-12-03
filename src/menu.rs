@@ -28,6 +28,8 @@ pub enum Action {
     Focus(Focus),
     /// Sessionliste ein- bzw. ausblenden.
     ToggleList,
+    /// Filter der Sessionliste ein- bzw. ausschalten: nur Sessions mit Zustand oder wichtige.
+    ToggleActiveOnly,
     /// Fenster mit Fokus auf die ganze Fensterfläche zoomen bzw. den Zoom aufheben.
     ToggleZoom,
     /// Gruppen-Dialog für die Session mit Fokus bzw. die markierten Sessions öffnen.
@@ -182,6 +184,11 @@ pub const FOCUS: Entry = Entry {
     help: "Focus this window / the session list",
 };
 pub const TOGGLE_LIST: Entry = entry('s', "Hide session list", "Hide or show the session list");
+pub const ACTIVE_ONLY: Entry = entry(
+    'i',
+    "Show active sessions only",
+    "Filter the session list: only sessions that work, wait for you or are important; again to show all",
+);
 pub const TOGGLE_ZOOM: Entry = entry(
     'z',
     "Zoom window",
@@ -200,7 +207,7 @@ pub const QUIT: Entry = entry(
 );
 
 /// Alle Punkte des Befehlsmenüs in Menüreihenfolge.
-pub const ENTRIES: [&Entry; 21] = [
+pub const ENTRIES: [&Entry; 22] = [
     &NEW_SESSION,
     &CLOSE_WINDOW,
     &RECENTLY_CLOSED,
@@ -218,6 +225,7 @@ pub const ENTRIES: [&Entry; 21] = [
     &DELETE_OLDER,
     &FOCUS,
     &TOGGLE_LIST,
+    &ACTIVE_ONLY,
     &TOGGLE_ZOOM,
     &UPDATE,
     &HELP,
@@ -282,6 +290,8 @@ pub struct Context<'a> {
     pub update: Option<&'a str>,
     /// Die Sessionliste ist ausgeblendet.
     pub list_hidden: bool,
+    /// Die Sessionliste zeigt nur Sessions mit Zustand oder wichtige.
+    pub active_only: bool,
     /// Das Fenster mit Fokus ist gezoomt.
     pub zoomed: bool,
     /// Anzahl der in der Liste markierten Sessions.
@@ -396,6 +406,12 @@ impl Menu {
         } else if open > 0 {
             add(&TOGGLE_LIST, TOGGLE_LIST.label, Action::ToggleList);
         }
+        let label = if ctx.active_only {
+            "Show all sessions"
+        } else {
+            ACTIVE_ONLY.label
+        };
+        add(&ACTIVE_ONLY, label, Action::ToggleActiveOnly);
         // Zoomen lohnt erst ab zwei Fenstern; aufheben muss immer gehen.
         if ctx.zoomed {
             add(&TOGGLE_ZOOM, "Unzoom", Action::ToggleZoom);
@@ -656,6 +672,7 @@ mod tests {
             has_selection: true,
             update: None,
             list_hidden: false,
+            active_only: false,
             zoomed: false,
             marked: 0,
             important: false,
@@ -682,6 +699,7 @@ mod tests {
             has_selection: true,
             update: None,
             list_hidden: false,
+            active_only: false,
             zoomed: false,
             marked: 0,
             important: false,
@@ -704,6 +722,7 @@ mod tests {
             has_selection: true,
             update: None,
             list_hidden: false,
+            active_only: false,
             zoomed: false,
             marked: 0,
             important: false,
@@ -725,6 +744,7 @@ mod tests {
             has_selection: true,
             update: None,
             list_hidden,
+            active_only: false,
             zoomed: false,
             marked: 0,
             important: false,
@@ -762,6 +782,7 @@ mod tests {
             has_selection: true,
             update: None,
             list_hidden: false,
+            active_only: false,
             zoomed,
             marked: 0,
             important: false,
@@ -862,6 +883,7 @@ mod tests {
             has_selection: true,
             update: None,
             list_hidden: false,
+            active_only: false,
             zoomed: false,
             marked: 0,
             important: false,
@@ -889,6 +911,7 @@ mod tests {
             has_selection: true,
             update: None,
             list_hidden: false,
+            active_only: false,
             zoomed: false,
             marked: 2,
             important: false,
@@ -917,6 +940,7 @@ mod tests {
             has_selection: true,
             update: None,
             list_hidden: false,
+            active_only: false,
             zoomed: false,
             marked: 3,
             important: false,
@@ -952,6 +976,7 @@ mod tests {
             has_selection: true,
             update: None,
             list_hidden: false,
+            active_only: false,
             zoomed: false,
             marked: 0,
             important: false,
@@ -1003,6 +1028,7 @@ mod tests {
             has_selection,
             update: None,
             list_hidden: false,
+            active_only: false,
             zoomed: false,
             marked,
             important: false,
@@ -1043,6 +1069,7 @@ mod tests {
             has_selection,
             update: None,
             list_hidden: false,
+            active_only: false,
             zoomed: false,
             marked,
             important,
@@ -1095,6 +1122,7 @@ mod tests {
                 has_selection: true,
                 update: Some("9.9.9"),
                 list_hidden: flag,
+                active_only: false,
                 zoomed: flag,
                 marked,
                 important: false,
@@ -1121,6 +1149,7 @@ mod tests {
             has_selection: false,
             update: None,
             list_hidden: false,
+            active_only: false,
             zoomed: false,
             marked: 0,
             important: false,
@@ -1146,6 +1175,7 @@ mod tests {
             has_selection: false,
             update: None,
             list_hidden: false,
+            active_only: false,
             zoomed: false,
             marked: 0,
             important: false,

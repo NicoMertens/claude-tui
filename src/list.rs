@@ -179,34 +179,34 @@ fn dir_key(path: &Path) -> PathBuf {
 }
 
 /// Sichtbare Zeilen: jede Überschrift, darunter ihre Sessions, sofern der Abschnitt nicht
-/// eingeklappt ist (`collapsed`: Schlüssel nach [`Heading::key`]).
-/// Sichtbare Zeilen. Mit Suchbegriff (`search`, nicht leer) nur die passenden Sessions unter ihren
-/// Überschriften — auch aus eingeklappten Abschnitten; Abschnitte ohne Treffer fallen weg.
+/// eingeklappt ist (`collapsed`: Schlüssel nach [`Heading::key`]). Mit Suchbegriff (`search`, nicht
+/// leer) bzw. Filter (`keep`) nur die Sessions, die beides erfüllen, unter ihren Überschriften —
+/// auch aus eingeklappten Abschnitten; Abschnitte ohne Treffer fallen weg.
 pub fn rows<'a>(
     groups: &'a [Group],
     collapsed: &BTreeSet<String>,
     search: Option<&str>,
+    keep: Option<&dyn Fn(&Entry) -> bool>,
 ) -> Vec<Row<'a>> {
+    let filtering = search.is_some() || keep.is_some();
     let mut rows = Vec::new();
     for group in groups {
-        match search {
-            Some(query) => {
-                let hits: Vec<Row> = group
-                    .entries
-                    .iter()
-                    .filter(|e| matches(group, e, query))
-                    .map(Row::Entry)
-                    .collect();
-                if !hits.is_empty() {
-                    rows.push(Row::Heading(group));
-                    rows.extend(hits);
-                }
-            }
-            None => {
+        if filtering {
+            let hits: Vec<Row> = group
+                .entries
+                .iter()
+                .filter(|e| search.is_none_or(|query| matches(group, e, query)))
+                .filter(|e| keep.is_none_or(|keep| keep(e)))
+                .map(Row::Entry)
+                .collect();
+            if !hits.is_empty() {
                 rows.push(Row::Heading(group));
-                if !collapsed.contains(&group.heading.key()) {
-                    rows.extend(group.entries.iter().map(Row::Entry));
-                }
+                rows.extend(hits);
+            }
+        } else {
+            rows.push(Row::Heading(group));
+            if !collapsed.contains(&group.heading.key()) {
+                rows.extend(group.entries.iter().map(Row::Entry));
             }
         }
     }
@@ -293,7 +293,7 @@ mod tests {
         ];
         let collapsed: BTreeSet<String> = [dir("/a").key()].into();
         let cursors = |search| -> Vec<Cursor> {
-            rows(&groups, &collapsed, search)
+            rows(&groups, &collapsed, search, None)
                 .iter()
                 .map(Row::cursor)
                 .collect()
@@ -307,6 +307,38 @@ mod tests {
         );
         assert!(cursors(Some("delta")).is_empty());
         assert_eq!(cursors(None).len(), 3);
+    }
+
+    #[test]
+    fn filter_keeps_only_matching_sessions_and_combines_with_search() {
+        let groups = vec![
+            Group {
+                heading: dir("/a"),
+                entries: vec![session("1", "alpha"), session("2", "beta")],
+            },
+            Group {
+                heading: dir("/b"),
+                entries: vec![session("3", "gamma")],
+            },
+        ];
+        let collapsed: BTreeSet<String> = [dir("/a").key()].into();
+        let keep = |e: &Entry| e.claude_id != "2";
+        let cursors = |search| -> Vec<Cursor> {
+            rows(&groups, &collapsed, search, Some(&keep))
+                .iter()
+                .map(Row::cursor)
+                .collect()
+        };
+        assert_eq!(
+            cursors(None),
+            [
+                Cursor::Heading(dir("/a").key()),
+                Cursor::Session("1".to_string()),
+                Cursor::Heading(dir("/b").key()),
+                Cursor::Session("3".to_string()),
+            ]
+        );
+        assert!(cursors(Some("beta")).is_empty());
     }
 
     #[test]
@@ -463,7 +495,7 @@ mod tests {
             &Assignments::new(),
         );
         let collapsed = BTreeSet::from([dir("/y").key()]);
-        let cursors: Vec<_> = rows(&groups, &collapsed, None)
+        let cursors: Vec<_> = rows(&groups, &collapsed, None, None)
             .iter()
             .map(Row::cursor)
             .collect();

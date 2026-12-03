@@ -97,6 +97,16 @@ Notizübersicht einen **orangen Titel**, ohne Farben (`NO_COLOR`) ein `!` davor.
 bleibt über einen Neustart erhalten (`state.json`), gilt auch für gespeicherte Sessions und geht
 mit dem Löschen der Session verloren. Claudes `/color` beachtet claude-tui nicht.
 
+**Nur aktive Sessions:** `i` im Menü filtert die Sessionliste auf Sessions, die einen Zustand haben
+— Claude arbeitet (bzw. startet) oder wartet auf dich — oder die wichtig sind; Abschnitte ohne solche
+Sessions fallen weg, eingeklappte Abschnitte zeigen ihre Treffer trotzdem. Unten in der Liste steht
+dann `▼ active only · 3 · Ctrl+A i` mit der Zahl der gezeigten Sessions; noch einmal `i` („Show all
+sessions“) zeigt wieder alle. Wird die gewählte Session fertig, bleibt sie stehen, bis die Auswahl
+weiterrückt; beim Einschalten springt die Auswahl von einer Session ohne Zustand auf die erste
+gezeigte. Notizblock, Todo-Liste und Notizübersicht bleiben in der Liste, die
+[Suche](#suche-in-der-sessionliste) wirkt zusätzlich. Der Filter bleibt über einen Neustart
+erhalten (`state.json`).
+
 Rechts bis zu **4 Fenster**, jedes mit einer Session, dem [Notizblock](#notizblock), der
 [Todo-Liste](#todo-liste) oder der [Notizübersicht](#notizübersicht). Jede
 Nummer hat einen **festen Platz**: 1 oben links, 2 oben rechts,
@@ -275,6 +285,7 @@ vom Fokus ab:
 | `o` | gespeicherte Sessions älter als 1 Tag / 1 Woche / 1 Monat löschen | — |
 | `1`–`4` / `0` | Fokus auf Fenster / Sessionliste | Fokus auf Fenster / Sessionliste |
 | `s` | Sessionliste aus- bzw. einblenden | Sessionliste aus- bzw. einblenden |
+| `i` | [nur aktive Sessions](#aufbau) zeigen („Show active sessions only“) bzw. wieder alle („Show all sessions“) | wie links |
 | `z` | — | ab 2 Fenstern: Fenster zoomen; gezoomt: Zoom aufheben |
 | `h` | [Hilfe](#hilfe) anzeigen | Hilfe anzeigen |
 | `q` | claude-tui beenden (alle Sessions enden; laufen noch welche, fragt es nach, Enter = Nein) | claude-tui beenden |

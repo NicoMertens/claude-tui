@@ -246,6 +246,9 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
 
     let width = inner.width as usize;
     let mut bottom_lines = Vec::new();
+    if app.active_only {
+        bottom_lines.push(filter_line(app, width));
+    }
     if let Some(search) = &app.search {
         bottom_lines.push(search_line(app, search, width));
     }
@@ -268,14 +271,33 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(bottom_lines), bottom);
 }
 
+/// Sessions in der (ggf. gefilterten) Liste.
+fn entry_count(app: &App) -> usize {
+    app.list_rows()
+        .iter()
+        .filter(|r| matches!(r, Row::Entry(_)))
+        .count()
+}
+
+/// Hinweis unten in der Sessionliste, solange der Filter an ist: `▼ active only · 3 · Ctrl+A i`.
+fn filter_line(app: &App, width: usize) -> Line<'static> {
+    let text = format!(
+        "active only · {} · {} i",
+        entry_count(app),
+        keys::PREFIX_HINT
+    );
+    Line::from(vec![
+        Span::styled("▼ ", Style::default().fg(theme::ACCENT)),
+        Span::styled(
+            head(&text, width.saturating_sub(2)),
+            Style::default().fg(theme::MUTED),
+        ),
+    ])
+}
+
 /// Eingabezeile der Suche unten in der Sessionliste: `/ begriff█ · 3 hits · Esc`.
 fn search_line(app: &App, search: &str, width: usize) -> Line<'static> {
-    let hits = app.search_query().map(|query| {
-        list::rows(&app.groups, &app.collapsed, Some(query))
-            .iter()
-            .filter(|r| matches!(r, Row::Entry(_)))
-            .count()
-    });
+    let hits = app.search_query().map(|_| entry_count(app));
     let info = match hits {
         Some(1) => " · 1 hit · Esc".to_string(),
         Some(n) => format!(" · {n} hits · Esc"),
@@ -382,7 +404,7 @@ fn draw_session_list(f: &mut Frame, app: &App, area: Rect) {
     // Blau mit dunkler Schrift nur, solange die Liste den Fokus hat; sonst dezent hinterlegt.
     let focused = app.windows.active().is_none();
     let search = app.search_query();
-    let rows = list::rows(&app.groups, &app.collapsed, search);
+    let rows = app.list_rows();
     let mut items: Vec<ListItem> = Vec::with_capacity(rows.len());
     // Je Bildschirmzeile die Listenzeile dahinter; `None` = Leerzeile zwischen Abschnitten.
     let mut cursors: Vec<Option<Cursor>> = Vec::with_capacity(rows.len());
@@ -459,7 +481,8 @@ fn draw_session_list(f: &mut Frame, app: &App, area: Rect) {
 /// Überschrift eines Abschnitts: `▸ Name (Anzahl) ─────`. Eingeklappt steht davor der
 /// dringlichste Zustand seiner laufenden Sessions, damit keine Rückfrage untergeht.
 fn heading_line(app: &App, group: &Group, width: usize) -> Line<'static> {
-    let collapsed = app.is_collapsed(group);
+    // Suche und Filter zeigen die Treffer auch aus eingeklappten Abschnitten.
+    let collapsed = app.is_collapsed(group) && !app.filtering();
     let status = if collapsed {
         group_status(app, group)
     } else {

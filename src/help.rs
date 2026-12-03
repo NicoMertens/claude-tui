@@ -41,6 +41,10 @@ const OVERVIEW: &[Row] = &[
          of its running sessions in front of its heading.",
     ),
     Text(
+        "Ctrl+A i shows only active sessions: those that work, wait for you or are important. \
+         The bottom line then reads ▼ active only; Ctrl+A i again shows all.",
+    ),
+    Text(
         "Each row shows state, title, a ✎ if it has a note, quick number (#3), window number \
          ([1]) and the time since the last activity. An important session (Ctrl+A w) has an \
          orange title (without colours a ! in front).",

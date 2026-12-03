@@ -26,6 +26,9 @@ pub struct State {
     /// Sessionliste ausgeblendet (fehlt in älteren Dateien = eingeblendet).
     #[serde(default)]
     pub list_hidden: bool,
+    /// Sessionliste zeigt nur Sessions mit Zustand oder wichtige (Ctrl+A i).
+    #[serde(default)]
+    pub active_only: bool,
     /// Schnellwahl-Nummer → Claude-Session-ID (Alt+Zahl / Ctrl+Zahl).
     #[serde(default)]
     pub tags: Tags,
@@ -115,6 +118,7 @@ mod tests {
             windows: vec!["".into(), "a".into(), "".into(), "b".into()],
             focus: Some(1),
             list_hidden: true,
+            active_only: true,
             tags: Tags::from([(3, "b".to_string())]),
             groups: Assignments::from([("a".to_string(), "G".to_string())]),
             recent_groups: vec!["G".into()],
