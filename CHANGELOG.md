@@ -4,6 +4,8 @@ Je Version die wichtigsten Neuerungen für Nutzer, ein Punkt je Zeile (GitHub br
 jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als Beschreibung
 übernommen (siehe [docs/release.md](docs/release.md)).
 
+## 1.19.0
+
 ## 1.18.0
 
 - Kopfzeilen ohne Fokus sind dunkelblau statt grau, die Kennung `[n]` auf gedämpft blauem Feld: so sind sie nicht mehr mit Claudes grau hinterlegter Prompt-Zeile zu verwechseln.
