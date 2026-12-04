@@ -86,8 +86,8 @@ arbeiten im Hintergrund weiter. Die Liste aktualisiert sich alle 2 Sekunden.
 **Statusleiste:** Die unterste Zeile, heller hinterlegt, geht über die ganze Breite. Links stehen
 die Suche, der Filter „nur aktive“ und kurze Hinweise, rechts markierte Sessions, ein verfügbares
 Update und die Verbindung zu [anderen Rechnern](#andere-rechner-remote). Die Zeile ist immer da,
-auch leer — so ändert sich die Größe der Fenster nicht mit jeder Meldung. Das Menü öffnet
-`Ctrl+A` (ohne eigenen Hinweis).
+auch leer — so ändert sich die Größe der Fenster nicht mit jeder Meldung. Gibt es links nichts zu
+melden, steht dort `Ctrl+A menu`.
 
 **Einklappen:** Jeder Abschnitt lässt sich einklappen; dann steht nur noch seine Überschrift da
 (Verzeichnisse zeigen `▸` statt `▾`). Arbeitet oder wartet darin eine Session, steht ihr Zustandssymbol vor der

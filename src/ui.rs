@@ -239,8 +239,8 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
 const STATUS_GAP: &str = "   ";
 
 /// Statusleiste in der untersten Zeile über die ganze Breite: links Suche, Filter und Hinweise,
-/// rechts Markierte, Update und Verbindung zu anderen Rechnern. Das Menü (`Ctrl+A`) muss man
-/// kennen — die Hilfe nennt es.
+/// rechts Markierte, Update und Verbindung zu anderen Rechnern. Ist links nichts zu melden, steht
+/// dort `Ctrl+A menu`.
 fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(
         Block::default().style(Style::default().bg(theme::STATUS_BG)),
@@ -278,6 +278,10 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
             notice.clone(),
             Style::default().fg(theme::WAITING),
         )));
+    }
+    // Gibt es nichts zu melden, steht links der Weg ins Menü.
+    if left.is_empty() {
+        left.push(muted(&format!("{} menu", keys::PREFIX_HINT)));
     }
     let [left_area, right_area] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width)])
