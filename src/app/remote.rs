@@ -20,7 +20,7 @@ use std::{
         mpsc::{self, Receiver, Sender},
         Arc,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use serde::{Deserialize, Serialize};
@@ -60,6 +60,10 @@ const WAIT_MAX: u64 = 25;
 const PENDING_MAX: Duration = Duration::from_secs(2 * 60 * 60);
 /// Herausgegebene Nachrichten ohne Empfangsbestätigung kommen danach zurück ins Postfach.
 const HANDED_MAX: Duration = Duration::from_secs(30);
+/// So oft räumt claude-tui auf: alte Sessions des Servers (Client), lange offline gebliebene
+/// Clients (Server).
+const CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// So viele Einträge gehen je Nachricht einer Ordnerliste bzw. Löschliste.
 const ENTRIES_PER_MESSAGE: usize = 1000;
@@ -107,19 +111,36 @@ struct Origin {
 struct Saved {
     inbox: BTreeMap<String, VecDeque<Message>>,
     origins: BTreeMap<String, Origin>,
+    /// Server: wann ein Client zuletzt verbunden war (ms seit 1970), je Schlüssel.
+    #[serde(default)]
+    seen: BTreeMap<String, u64>,
 }
 
 /// Offener Auftrag dieses Rechners, auf dessen Ergebnis eine Session wartet (`poll`).
 enum Op {
-    Start { peer: String },
-    Put { peer: String },
-    Get { peer: String },
+    Start {
+        peer: String,
+    },
+    Put {
+        peer: String,
+    },
+    Get {
+        peer: String,
+    },
+    /// Beenden bzw. Löschen; `notice`: aus der Sessionliste angestoßen, das Ergebnis kommt als
+    /// Hinweis statt per `poll`.
+    Stop {
+        peer: String,
+        notice: Option<String>,
+    },
 }
 
 impl Op {
     fn peer(&self) -> &str {
         match self {
-            Op::Start { peer } | Op::Put { peer } | Op::Get { peer } => peer,
+            Op::Start { peer } | Op::Put { peer } | Op::Get { peer } | Op::Stop { peer, .. } => {
+                peer
+            }
         }
     }
 }
@@ -179,6 +200,10 @@ pub struct RemoteState {
     /// Client: zuletzt gemeldeter Bildschirm je Session, die vor ihrem Auftrag auf eine
     /// Entscheidung wartet — dieselbe Rückfrage wird nur einmal gemeldet.
     stuck_reported: HashMap<SessionId, String>,
+    /// Server: wann ein Client zuletzt verbunden war (ms seit 1970).
+    seen: BTreeMap<String, u64>,
+    /// Letztes Aufräumen (siehe [`CLEANUP_INTERVAL`]).
+    last_cleanup: Option<Instant>,
     /// Fehler beim Starten der Rolle (Port belegt …).
     pub error: Option<String>,
 }
@@ -210,6 +235,8 @@ impl RemoteState {
             dir_targets: HashMap::new(),
             enter_due: Vec::new(),
             stuck_reported: HashMap::new(),
+            seen: saved.seen,
+            last_cleanup: None,
             last_sessions: None,
             error: None,
         }
@@ -230,6 +257,7 @@ impl RemoteState {
         let saved = Saved {
             inbox,
             origins: self.origins.clone(),
+            seen: self.seen.clone(),
         };
         if let Ok(text) = serde_json::to_string(&saved) {
             let _ = paths::write_atomic(&dir.join(STATE_FILE), text);
@@ -628,6 +656,7 @@ impl App {
         changed |= self.requeue_unconfirmed();
         changed |= self.deliver_inbox();
         self.report_sessions();
+        self.cleanup_remote();
         if self.menu.is_none() && self.remote_picker.is_none() {
             if let Some((peer, name, code)) = self.remote.pairing.pop_front() {
                 self.menu = Some(Menu::confirm_pair(&name, &code, peer));
@@ -641,13 +670,15 @@ impl App {
         match event {
             Event::Connected { peer, name } => {
                 if self.remote.settings.mode == Mode::Server {
-                    let node = self.remote.nodes.entry(peer).or_insert(Node {
+                    let node = self.remote.nodes.entry(peer.clone()).or_insert(Node {
                         name: name.clone(),
                         online: true,
                         sessions: Vec::new(),
                     });
                     node.name = name.clone();
                     node.online = true;
+                    self.remote.seen.insert(peer, now_ms());
+                    self.remote.save();
                     self.flash_notice(format!("{name} connected"));
                 } else {
                     // Neue Verbindung: dem Server gleich den Stand melden.
@@ -659,6 +690,8 @@ impl App {
                     node.online = false;
                     let name = node.name.clone();
                     self.flash_notice(format!("{name} disconnected"));
+                    self.remote.seen.insert(peer.clone(), now_ms());
+                    self.remote.save();
                 }
                 self.fail_transfers(&peer);
             }
@@ -713,7 +746,74 @@ impl App {
             }
         }
         self.remote.nodes.remove(key);
+        if self.remote.seen.remove(key).is_some() {
+            self.remote.save();
+        }
         self.list_dirty = true;
+    }
+
+    /// Räumt höchstens alle [`CLEANUP_INTERVAL`] auf, sobald die Protokolle eingelesen sind.
+    fn cleanup_remote(&mut self) {
+        if self.loading()
+            || self
+                .remote
+                .last_cleanup
+                .is_some_and(|t| t.elapsed() < CLEANUP_INTERVAL)
+        {
+            return;
+        }
+        self.remote.last_cleanup = Some(Instant::now());
+        match self.remote.settings.mode {
+            Mode::Client => self.delete_old_remote_started(),
+            Mode::Server => self.forget_absent_clients(now_ms()),
+            Mode::Off => {}
+        }
+    }
+
+    /// Client: beendete Sessions des Servers löschen, die `keep_days` nicht mehr geändert wurden;
+    /// Verweise auf Sessions, von denen nichts mehr gespeichert ist, fallen weg.
+    fn delete_old_remote_started(&mut self) {
+        let days = self.remote.settings.keep_days;
+        if days == 0 {
+            return;
+        }
+        let keep = Duration::from_secs(days * 24 * 60 * 60);
+        let old: Vec<String> = self
+            .remote
+            .origins
+            .keys()
+            .filter(|key| self.session_by_key(key).is_none())
+            .filter(|key| {
+                self.store
+                    .get(key)
+                    .is_none_or(|s| s.modified.elapsed().is_ok_and(|age| age >= keep))
+            })
+            .cloned()
+            .collect();
+        for key in old {
+            let _ = self.delete_remote_started(&key, None);
+        }
+    }
+
+    /// Server: Clients vergessen, die `forget_after_days` nicht verbunden waren. Wer noch keinen
+    /// Zeitpunkt hat (gekoppelt vor dieser Version), bekommt jetzt einen.
+    fn forget_absent_clients(&mut self, now: u64) {
+        for (key, node) in &self.remote.nodes {
+            if node.online {
+                self.remote.seen.insert(key.clone(), now);
+            } else {
+                self.remote.seen.entry(key.clone()).or_insert(now);
+            }
+        }
+        let nodes = &self.remote.nodes;
+        self.remote.seen.retain(|key, _| nodes.contains_key(key));
+        self.remote.save();
+        let days = self.remote.settings.forget_after_days;
+        let gone = absent(&self.remote.nodes, &self.remote.seen, now, days);
+        for (key, name) in gone {
+            self.forget_peer(&key);
+            self.flash_notice(format!("forgot {name}: not connected for {days} days"));
+        }
     }
 
     /// Beendet Server bzw. Client; Port und Server bleiben fürs nächste Einrichten gespeichert.
@@ -847,22 +947,36 @@ impl App {
                 };
                 self.finish_op(req, result);
             }
-            Body::Stop { session, delete } => {
-                let allowed = self
-                    .remote
-                    .origins
-                    .get(&session)
-                    .is_some_and(|o| o.peer == peer);
-                if !allowed {
-                    return;
-                }
-                let running = self.session_by_key(&session);
-                if delete {
-                    self.delete_remote_started(&session, running);
-                } else if let Some(id) = running {
-                    self.remove_process(id);
+            Body::Stop {
+                req,
+                session,
+                delete,
+            } => {
+                let result = self.stop_for(&peer, &session, delete);
+                if req != 0 {
+                    let error = result.err();
+                    self.send_reliable(&peer, Body::Stopped { req, error });
                 }
             }
+            Body::Stopped { req, error } => match self.remote.pending.remove(&req) {
+                Some((Op::Stop { notice, .. }, _)) => match notice {
+                    Some(target) => self.flash_notice(match error {
+                        None => format!("{target} deleted"),
+                        Some(e) => format!("{target}: {e}"),
+                    }),
+                    None => {
+                        let result = match error {
+                            None => api::ok("done"),
+                            Some(e) => api::error(&e),
+                        };
+                        self.remote.results.insert(req, result);
+                    }
+                },
+                Some(other) => {
+                    self.remote.pending.insert(req, other);
+                }
+                None => {}
+            },
             Body::Sessions { sessions } => {
                 if let Some(node) = self.remote.nodes.get_mut(&peer) {
                     node.sessions = sessions;
@@ -1090,7 +1204,10 @@ impl App {
             .remote
             .pending
             .iter()
-            .filter(|(_, (op, _))| op.peer() == peer && !matches!(op, Op::Start { .. }))
+            // Start und Stop gehen als `Reliable` nach dem Wiederverbinden erneut hinaus.
+            .filter(|(_, (op, _))| {
+                op.peer() == peer && !matches!(op, Op::Start { .. } | Op::Stop { .. })
+            })
             .map(|(req, _)| *req)
             .collect();
         for req in failed {
@@ -1352,34 +1469,80 @@ impl App {
         });
         match resolved {
             Ok((peer, id)) => {
-                self.send_reliable(
-                    &peer,
-                    Body::Stop {
-                        session: id,
-                        delete: true,
-                    },
-                );
                 let note = self.sent_note(&peer);
+                self.send_stop(peer, id, true, Some(target.to_string()));
                 self.flash_notice(format!("delete {target}: {note}"));
             }
             Err(e) => self.flash_notice(e),
         }
     }
 
+    /// Server: `Stop` an einen Client; die Antwort `Stopped` beendet den Auftrag `req`.
+    fn send_stop(
+        &mut self,
+        peer: String,
+        session: String,
+        delete: bool,
+        notice: Option<String>,
+    ) -> u64 {
+        let req = self.remote.next_req();
+        self.send_reliable(
+            &peer,
+            Body::Stop {
+                req,
+                session,
+                delete,
+            },
+        );
+        self.remote
+            .pending
+            .insert(req, (Op::Stop { peer, notice }, Instant::now()));
+        req
+    }
+
+    /// Client: `Stop` des Servers ausführen. Nur Sessions, die dieser Server gestartet hat.
+    fn stop_for(&mut self, peer: &str, session: &str, delete: bool) -> Result<(), String> {
+        let allowed = self
+            .remote
+            .origins
+            .get(session)
+            .is_some_and(|o| o.peer == peer);
+        if !allowed {
+            return Err(format!("{session} was not started by this server"));
+        }
+        let running = self.session_by_key(session);
+        if delete {
+            self.delete_remote_started(session, running)
+        } else if let Some(id) = running {
+            self.remove_process(id);
+            Ok(())
+        } else {
+            Err(format!("{session} is not running"))
+        }
+    }
+
     /// Client: Session im Auftrag des Servers endgültig löschen — Prozess, Protokoll, Einträge in
     /// claude-tui sowie Auftraggeber und Postfach.
-    fn delete_remote_started(&mut self, key: &str, running: Option<SessionId>) {
+    fn delete_remote_started(
+        &mut self,
+        key: &str,
+        running: Option<SessionId>,
+    ) -> Result<(), String> {
         let claude_id = running
             .and_then(|id| self.session(id))
             .map_or_else(|| key.to_string(), |s| s.claude_id.clone());
-        if let Err(e) = self.delete_session(&claude_id) {
-            self.flash_notice(format!("deleting a session for the server failed: {e:#}"));
+        let result = self
+            .delete_session(&claude_id)
+            .map_err(|e| format!("{e:#}"));
+        if let Err(e) = &result {
+            self.flash_notice(format!("deleting a session for the server failed: {e}"));
         }
         for k in [key, claude_id.as_str()] {
             self.remote.origins.remove(k);
             self.remote.inbox.remove(k);
         }
         self.remote.save();
+        result
     }
 
     /// Client: eigene Sessions an den Server melden, bei Änderungen bzw. alle
@@ -1391,7 +1554,7 @@ impl App {
         let Some(server) = self.remote.server_peer() else {
             return;
         };
-        let sessions: Vec<RemoteSession> = self
+        let mut sessions: Vec<RemoteSession> = self
             .sessions
             .iter()
             .filter(|s| s.status != Status::Exited)
@@ -1407,6 +1570,25 @@ impl App {
                 name: self.peer_name_of(&s.claude_id).map(str::to_string),
             })
             .collect();
+        // Beendete, noch gespeicherte Sessions des Servers, damit er sie löschen kann.
+        let ended: Vec<RemoteSession> = self
+            .remote
+            .origins
+            .iter()
+            .filter(|(key, origin)| origin.peer == server && self.session_by_key(key).is_none())
+            .filter_map(|(key, origin)| {
+                let stored = self.store.get(key)?;
+                Some(RemoteSession {
+                    id: key.clone(),
+                    title: self.titles.get(key).cloned().unwrap_or(stored.title),
+                    cwd: stored.cwd.display().to_string(),
+                    status: status_name(Status::Exited).to_string(),
+                    origin: Some(origin.session.clone()),
+                    name: None,
+                })
+            })
+            .collect();
+        sessions.extend(ended);
         let due = match &self.remote.last_sessions {
             Some((last, at)) => *last != sessions || at.elapsed() >= SESSIONS_INTERVAL,
             None => true,
@@ -1796,14 +1978,8 @@ impl App {
             "session_stop" => {
                 let (peer, id) = self.resolve_target(arg(args, "target"))?;
                 let delete = args.get("delete").and_then(Value::as_bool).unwrap_or(false);
-                self.send_reliable(
-                    &peer,
-                    Body::Stop {
-                        session: id,
-                        delete,
-                    },
-                );
-                Ok(api::ok(self.sent_note(&peer)))
+                let req = self.send_stop(peer, id, delete, None);
+                Ok(api::pending(req))
             }
             "file_put" | "file_get" => {
                 let (peer, id) = self.resolve_target(arg(args, "target"))?;
@@ -2026,7 +2202,10 @@ impl App {
         self.remote
             .nodes
             .values()
-            .map(|n| (n.name.clone(), n.online, n.sessions.len()))
+            .map(|n| {
+                let running = n.sessions.iter().filter(|s| s.status != "exited").count();
+                (n.name.clone(), n.online, running)
+            })
             .collect()
     }
 
@@ -2087,6 +2266,36 @@ impl App {
     pub fn is_remote_started(&self, claude_id: &str) -> bool {
         self.remote.is_remote_started([claude_id, claude_id])
     }
+}
+
+/// Jetzt in ms seit 1970.
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Clients (Schlüssel, Name), die offline sind und seit mindestens `days` Tagen nicht verbunden
+/// waren; `days` 0 = nie.
+fn absent(
+    nodes: &BTreeMap<String, Node>,
+    seen: &BTreeMap<String, u64>,
+    now: u64,
+    days: u64,
+) -> Vec<(String, String)> {
+    if days == 0 {
+        return Vec::new();
+    }
+    nodes
+        .iter()
+        .filter(|(key, node)| {
+            !node.online
+                && seen
+                    .get(*key)
+                    .is_some_and(|&at| now.saturating_sub(at) >= days * DAY_MS)
+        })
+        .map(|(key, node)| (key.clone(), node.name.clone()))
+        .collect()
 }
 
 /// Warum eine Datei oder ein Abgleich nicht (ganz) gesendet wurde.
@@ -2430,5 +2639,31 @@ mod tests {
         let client = names(tools(Mode::Client, true));
         assert!(client.contains(&"send".to_string()));
         assert!(!client.contains(&"session_start".to_string()));
+    }
+
+    #[test]
+    fn only_clients_offline_long_enough_are_forgotten() {
+        let node = |name: &str, online| Node {
+            name: name.into(),
+            online,
+            sessions: Vec::new(),
+        };
+        let nodes = BTreeMap::from([
+            ("a".to_string(), node("old", false)),
+            ("b".to_string(), node("recent", false)),
+            ("c".to_string(), node("online", true)),
+            ("d".to_string(), node("unknown", false)),
+        ]);
+        let now = 100 * DAY_MS;
+        let seen = BTreeMap::from([
+            ("a".to_string(), now - 30 * DAY_MS),
+            ("b".to_string(), now - 29 * DAY_MS),
+            ("c".to_string(), 0),
+        ]);
+        assert_eq!(
+            absent(&nodes, &seen, now, 30),
+            vec![("a".to_string(), "old".to_string())]
+        );
+        assert!(absent(&nodes, &seen, now, 0).is_empty());
     }
 }

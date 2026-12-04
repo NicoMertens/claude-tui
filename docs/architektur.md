@@ -307,8 +307,13 @@ Bedienung siehe [Bedienung](bedienung.md#andere-rechner-remote). Ablauf:
    Änderungszeit, so gilt die Datei beim nächsten Abgleich als gleich, und ein abgebrochener
    Abgleich setzt beim nächsten Aufruf fort. Fehler einzelner Dateien beenden den Abgleich nicht,
    sie stehen im Ergebnis.
+7. **Ende und Aufräumen:** `Stop` (mit `req`, optional `delete`) beantwortet der Client mit
+   `Stopped`; er handelt nur bei Sessions, deren `origin` dieser Server ist. In seiner Sessionliste
+   meldet er auch beendete, noch gespeicherte Sessions des Servers (`exited`). Stündlich löscht er
+   davon, was `keep_days` nicht geändert wurde; der Server vergisst Clients, deren letzte
+   Verbindung (`seen` in `remote-state.json`) länger als `forget_after_days` zurückliegt.
 
-Die Kennung im Handshake (`claude-tui remote 2`) bindet beide Seiten an dieselbe Fassung des
+Die Kennung im Handshake (`claude-tui remote 3`) bindet beide Seiten an dieselbe Fassung des
 Protokolls: Verschiedene Fassungen scheitern schon beim Verbinden statt mittendrin.
 
 Unter Windows gelten Lese- und Schreibgrenzen eines Sockets nur für das Handle, an dem sie gesetzt

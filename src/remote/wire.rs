@@ -20,7 +20,7 @@ use super::config::Identity;
 
 const PATTERN: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
 /// Bindet den Handshake an dieses Protokoll; eine andere Fassung scheitert schon dort.
-const PROLOGUE: &[u8] = b"claude-tui remote 2";
+const PROLOGUE: &[u8] = b"claude-tui remote 3";
 const MAX_FRAME: usize = u16::MAX as usize;
 const TAG_LEN: usize = 16;
 const MAX_PLAIN: usize = MAX_FRAME - TAG_LEN;

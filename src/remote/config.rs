@@ -21,6 +21,10 @@ const PEERS_FILE: &str = "remote-peers.json";
 pub const DEFAULT_PORT: u16 = 7420;
 /// So viele vom Server gestartete Sessions dürfen auf einem Client gleichzeitig laufen.
 const DEFAULT_MAX_SESSIONS: usize = 4;
+/// Beendete Sessions des Servers löscht der Client nach so vielen Tagen ohne Änderung.
+const DEFAULT_KEEP_DAYS: u64 = 14;
+/// Clients, die so viele Tage nicht verbunden waren, vergisst der Server.
+const DEFAULT_FORGET_AFTER_DAYS: u64 = 30;
 
 /// Rolle dieses claude-tui.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +51,10 @@ pub struct Settings {
     pub allowed_roots: Vec<PathBuf>,
     /// Client: höchstens so viele vom Server gestartete Sessions gleichzeitig.
     pub max_sessions: usize,
+    /// Client: beendete Sessions des Servers nach so vielen Tagen löschen; 0 = nie.
+    pub keep_days: u64,
+    /// Server: Clients nach so vielen Tagen ohne Verbindung vergessen (Kopplung aufheben); 0 = nie.
+    pub forget_after_days: u64,
 }
 
 impl Default for Settings {
@@ -58,6 +66,8 @@ impl Default for Settings {
             name: String::new(),
             allowed_roots: Vec::new(),
             max_sessions: DEFAULT_MAX_SESSIONS,
+            keep_days: DEFAULT_KEEP_DAYS,
+            forget_after_days: DEFAULT_FORGET_AFTER_DAYS,
         }
     }
 }

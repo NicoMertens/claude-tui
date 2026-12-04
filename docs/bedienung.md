@@ -579,7 +579,7 @@ Client als eigenen Titel wie `Ctrl+A r`.
 | `session_start` | Session auf einem Client starten: Rechner, Verzeichnis dort, Auftrag als Prompt |
 | `send` | Nachricht an eine Session auf einem Client (`<Rechner>/@name` oder `<Rechner>/<Session-ID>`) |
 | `inbox` / `wait_message` | eingegangene Nachrichten abholen bzw. auf eine warten |
-| `session_status` / `session_stop` | Zustand einer Remote-Session abfragen bzw. sie beenden; mit `delete` wird sie auf dem Client auch gelöscht (Protokoll samt Einträgen in claude-tui), sonst bleibt sie dort gespeichert |
+| `session_status` / `session_stop` | Zustand einer Remote-Session abfragen bzw. sie beenden; mit `delete` wird sie auf dem Client auch gelöscht (Protokoll samt Einträgen in claude-tui), sonst bleibt sie dort gespeichert. `session_stop` wartet auf die Antwort des Clients und meldet einen Fehler (etwa „not running“) zurück |
 | `file_put` / `file_get` | eine Datei an die Remote-Session schicken bzw. von ihr holen |
 | `dir_put` / `dir_get` | einen Ordner dort bzw. hier auf den Stand der anderen Seite bringen |
 
@@ -606,7 +606,13 @@ Dateien, Ordner, Repository). Auf dem Client braucht Claude
 Code eine eigene Anmeldung, und das Verzeichnis muss dort schon vertraut sein (Claude fragt sonst
 beim Start danach, und die Session wartet). Ein Client nimmt höchstens 4 Sessions des Servers an;
 `remote.json` im Konfigurationsordner kann das (`max_sessions`) und die erlaubten Verzeichnisse
-(`allowed_roots`) ändern.
+(`allowed_roots`) ändern. Server und Client brauchen dieselbe Protokollfassung — nach einem Update
+beide aktualisieren.
+
+**Aufräumen:** Beendete Sessions des Servers stehen auf dem Server weiter in der Gruppe des Clients
+(`○`, Zustand `exited`) und lassen sich dort mit `Entf` löschen. Von selbst löscht der Client sie,
+wenn sie 14 Tage nicht mehr geändert wurden (`keep_days`, 0 = nie); der Server vergisst Clients,
+die 30 Tage nicht verbunden waren (`forget_after_days`, 0 = nie) — beides in `remote.json`.
 
 ## Maus
 

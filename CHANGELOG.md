@@ -9,6 +9,10 @@ jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als
 - In der Überschrift eines Clients ist „online“ grün, solange er verbunden ist.
 - Kommt eine Remote-Session nicht bis zu ihrem Auftrag – sie wartet vorher auf eine Entscheidung, etwa ob dem Ordner vertraut wird, oder endet –, erfährt das die auftraggebende Session samt den letzten Bildschirmzeilen.
 - `session_stop` kann eine Remote-Session mit `delete` auf dem Client auch löschen, statt sie dort nur zu beenden – so bleiben dort keine Protokolle liegen. In der Sessionliste des Servers geht das mit `Entf` auf der Remote-Session.
+- `session_stop` und `Entf` melden zurück, ob der Client die Session beendet bzw. gelöscht hat.
+- Beendete Remote-Sessions bleiben auf dem Server in der Gruppe ihres Clients sichtbar und lassen sich dort löschen.
+- Automatisch aufräumen: Der Client löscht beendete Sessions des Servers nach 14 Tagen, der Server vergisst Clients nach 30 Tagen ohne Verbindung (einstellbar in `remote.json`).
+- Neue Protokollfassung: Server und Client müssen beide auf 1.20.0 sein.
 
 ## 1.19.0
 

@@ -74,12 +74,16 @@ pub enum Body {
         text: String,
     },
     /// Server an Client: Session beenden; mit `delete` auch ihr Protokoll löschen, sodass auf dem
-    /// Client nichts von ihr bleibt.
+    /// Client nichts von ihr bleibt. Ist `req` nicht 0, antwortet der Client mit `Stopped`.
     Stop {
+        #[serde(default)]
+        req: u64,
         session: String,
         #[serde(default)]
         delete: bool,
     },
+    /// Client an Server: Ergebnis von `Stop`.
+    Stopped { req: u64, error: Option<String> },
     /// Client an Server: laufende Sessions des Clients (vollständige Liste).
     Sessions { sessions: Vec<RemoteSession> },
     /// Datei schreiben: `path` relativ zum Arbeitsordner von `session`; der Inhalt folgt als
@@ -181,7 +185,8 @@ pub struct RemoteSession {
     pub id: String,
     pub title: String,
     pub cwd: String,
-    /// `starting`, `working`, `waiting`, `idle`.
+    /// `starting`, `working`, `waiting`, `idle`; `exited` für eine vom Server gestartete Session,
+    /// die beendet, aber noch gespeichert ist.
     pub status: String,
     /// Auftraggebende Session auf dem Server, falls der Server sie gestartet hat.
     pub origin: Option<String>,
@@ -256,6 +261,13 @@ mod tests {
                     }],
                 },
             },
+            Frame::Reliable {
+                id: 8,
+                body: Body::Stopped {
+                    req: 3,
+                    error: Some("not running".into()),
+                },
+            },
         ];
         for frame in frames {
             assert_eq!(decode(&encode(&frame)), Some(frame));
@@ -266,6 +278,7 @@ mod tests {
             decode(b"{\"t\":\"data\",\"body\":{\"kind\":\"stop\",\"session\":\"x\"}}"),
             Some(Frame::Data {
                 body: Body::Stop {
+                    req: 0,
                     session: "x".into(),
                     delete: false
                 }
