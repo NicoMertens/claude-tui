@@ -1912,9 +1912,10 @@ impl App {
         match found {
             Some((node, s)) => {
                 let state = if node.online { "" } else { ", machine offline" };
+                // Mit der Adresse, unter der Sessions sie über die Werkzeuge erreichen.
                 format!(
-                    "{} runs on {} in {} ({}{state})",
-                    s.title, node.name, s.cwd, s.status
+                    "\"{}\" · address {target} · {} on {} ({}{state})",
+                    s.title, s.cwd, node.name, s.status
                 )
             }
             None => format!("{target} runs on another machine"),

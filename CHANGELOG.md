@@ -8,7 +8,7 @@ jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als
 
 - Sessions können Arbeit an andere Rechner abgeben: `Ctrl+A l` macht claude-tui zum Server (Port) oder Client (Server und Port), verschlüsselt mit dem Noise-Protokoll und nach Bestätigung eines Kopplungscodes. Über die Werkzeuge des MCP-Servers `claude-tui` startet eine Session auf dem Server eine Session auf einem Client, beide schicken sich Nachrichten, kopieren Dateien und gleichen Ordner ab (übertragen wird nur, was fehlt oder sich geändert hat); Nachrichten tippt claude-tui ein, sobald die Empfängerin fertig ist.
 - Auf dem Server zeigt die Sessionliste unter den Verzeichnissen jeden gekoppelten Client als einklappbaren Abschnitt (online/offline) mit dessen Sessions und ihrem Zustand; den Titel einer neuen Remote-Session bestimmt die auftraggebende Session.
-- Unten in der Sessionliste steht statt „Ctrl+A Menu“ eine heller hinterlegte Statusleiste mit Filter, Suche, markierten Sessions, Update, Remote-Verbindung und Hinweisen – nur, solange es etwas zu melden gibt.
+- Die unterste Zeile ist eine heller hinterlegte Statusleiste über die ganze Breite: links Suche, Filter und Hinweise, rechts markierte Sessions, Update und Remote-Verbindung. Der Hinweis „Ctrl+A Menu“ unten in der Sessionliste entfällt.
 
 ## 1.18.0
 

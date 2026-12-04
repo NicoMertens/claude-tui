@@ -47,14 +47,22 @@ fn split(area: Rect, list_hidden: bool) -> [Rect; 2] {
     Layout::horizontal([Constraint::Length(SIDEBAR_WIDTH), Constraint::Min(10)]).areas(area)
 }
 
+/// Teilt den Bildschirm in den Inhalt und die Statusleiste: die unterste Zeile über die ganze
+/// Breite. Sie ist immer da — käme und ginge sie mit ihren Meldungen, änderte sich jedes Mal die
+/// Größe aller Sessions.
+fn body_and_bar(screen: Rect) -> [Rect; 2] {
+    Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(screen)
+}
+
 /// Fläche, auf die die Fenster verteilt werden: rechts neben der Sessionliste bzw. der ganze
-/// Bildschirm, wenn sie ausgeblendet ist.
+/// Bildschirm, wenn sie ausgeblendet ist — jeweils über der Statusleiste.
 pub fn windows_area(screen: Rect, list_hidden: bool) -> Rect {
-    split(screen, list_hidden)[1]
+    split(body_and_bar(screen)[0], list_hidden)[1]
 }
 
 pub fn draw(f: &mut Frame, app: &App) {
-    let [sidebar, _] = split(f.area(), app.list_hidden);
+    let [body, bar] = body_and_bar(f.area());
+    let [sidebar, _] = split(body, app.list_hidden);
     f.render_widget(
         Block::default().style(Style::default().bg(theme::BG)),
         f.area(),
@@ -65,6 +73,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     } else {
         draw_sidebar(f, app, sidebar);
     }
+    draw_status_bar(f, app, bar);
     draw_windows(f, app);
     draw_overlay(f, app);
     if colors_disabled() {
@@ -223,60 +232,74 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
     let inner = block.inner(area);
     f.render_widget(block.style(Style::default().bg(theme::SIDEBAR_BG)), area);
     draw_header(f, area, focused);
-
-    let mut status = status_lines(app, inner.width as usize);
-    // Passt die Statusleiste nicht ganz hinein, bleiben ihre unteren Zeilen sichtbar.
-    let skip = status.len().saturating_sub(inner.height as usize);
-    status.drain(..skip);
-    let height = status.len() as u16;
-    let [list_area, bottom] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(inner);
-    draw_session_list(f, app, list_area);
-    if height > 0 {
-        // Hinterlegt über die ganze Breite der Liste, der Text mit ihrem Rand.
-        let bar = Rect {
-            x: area.x,
-            width: area.width,
-            ..bottom
-        };
-        f.render_widget(
-            Block::default().style(Style::default().bg(theme::STATUS_BG)),
-            bar,
-        );
-        f.render_widget(Paragraph::new(status), bottom);
-    }
+    draw_session_list(f, app, inner);
 }
 
-/// Statusleiste unten in der Sessionliste; leer, solange es nichts zu melden gibt. Das Menü
-/// (`Ctrl+A`) muss man kennen — die Hilfe nennt es.
-fn status_lines(app: &App, width: usize) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    if app.active_only {
-        lines.push(filter_line(app, width));
-    }
-    if let Some(search) = &app.search {
-        lines.push(search_line(app, search, width));
-    }
+/// Abstand zwischen den Angaben der Statusleiste.
+const STATUS_GAP: &str = "   ";
+
+/// Statusleiste in der untersten Zeile über die ganze Breite: links Suche, Filter und Hinweise,
+/// rechts Markierte, Update und Verbindung zu anderen Rechnern. Das Menü (`Ctrl+A`) muss man
+/// kennen — die Hilfe nennt es.
+fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
+    f.render_widget(
+        Block::default().style(Style::default().bg(theme::STATUS_BG)),
+        area,
+    );
+    let inner = Rect {
+        x: area.x + 1,
+        width: area.width.saturating_sub(2),
+        ..area
+    };
+    let width = inner.width as usize;
+    let mut right: Vec<Line<'static>> = Vec::new();
     if !app.marked.is_empty() {
-        lines.push(status_line(
-            "■ ",
-            theme::MENU,
-            &format!("{} marked", app.marked.len()),
-            width,
-        ));
+        let text = format!("{} marked", app.marked.len());
+        right.push(status_line("■ ", theme::MENU, &text, width));
     }
     if let Some(update) = &app.update {
         let text = format!("v{} available · {} u", update.version, keys::PREFIX_HINT);
-        lines.push(status_line("↑ ", theme::MENU, &text, width));
+        right.push(status_line("↑ ", theme::MENU, &text, width));
     }
-    lines.extend(remote_lines(app, width));
+    right.extend(remote_lines(app, width));
+    let right = joined(right);
+    // Die rechte Seite höchstens halb so breit, den Rest bekommen die Hinweise.
+    let right_width = (right.width()).min(width / 2) as u16;
+
+    let mut left: Vec<Line<'static>> = Vec::new();
+    if let Some(search) = &app.search {
+        left.push(search_line(app, search, width));
+    }
+    if app.active_only {
+        left.push(filter_line(app, width));
+    }
     if let Some(notice) = &app.notice {
-        lines.push(Line::from(Span::styled(
-            head(notice, width),
+        left.push(Line::from(Span::styled(
+            notice.clone(),
             Style::default().fg(theme::WAITING),
         )));
     }
-    lines
+    let [left_area, right_area] =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width)])
+            .spacing(if right_width > 0 { 2 } else { 0 })
+            .areas(inner);
+    f.render_widget(Paragraph::new(joined(left)), left_area);
+    f.render_widget(
+        Paragraph::new(right).alignment(ratatui::layout::Alignment::Right),
+        right_area,
+    );
+}
+
+/// Mehrere Angaben in einer Zeile, getrennt durch [`STATUS_GAP`].
+fn joined(lines: Vec<Line<'static>>) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (i, line) in lines.into_iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw(STATUS_GAP));
+        }
+        spans.extend(line.spans);
+    }
+    Line::from(spans)
 }
 
 /// Zeile der Statusleiste: farbiges Symbol, gedämpfter Text.
@@ -829,7 +852,8 @@ fn draw_overlay(f: &mut Frame, app: &App) {
             }
         },
     };
-    let screen = f.area();
+    // Über der Statusleiste, damit ihre Hinweise sichtbar bleiben.
+    let screen = body_and_bar(f.area())[0];
     let [sidebar, windows] = split(screen, app.list_hidden);
     // Fokus auf der Liste: mittig über der Sessionliste und auf sie begrenzt (kein Ausweichen).
     let (target, fallback) = match app.windows.focus() {

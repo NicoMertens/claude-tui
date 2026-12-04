@@ -83,10 +83,11 @@ sonst der letzte Prompt), Schnellwahl-Nummer (`#3`, falls vergeben, siehe
 Aktivität (`now`, `5m`, `3h`, `2d`); bei einer wartenden Session ist das die Wartezeit. Laufende Sessions ohne Fenster
 arbeiten im Hintergrund weiter. Die Liste aktualisiert sich alle 2 Sekunden.
 
-**Statusleiste:** Unten in der Sessionliste, heller hinterlegt, stehen Meldungen, solange es welche
-gibt: der Filter „nur aktive“, die Suche, markierte Sessions, ein verfügbares Update, die
-Verbindung zu [anderen Rechnern](#andere-rechner-remote) und kurze Hinweise. Das Menü öffnet
-`Ctrl+A` (in der Liste ohne eigenen Hinweis).
+**Statusleiste:** Die unterste Zeile, heller hinterlegt, geht über die ganze Breite. Links stehen
+die Suche, der Filter „nur aktive“ und kurze Hinweise, rechts markierte Sessions, ein verfügbares
+Update und die Verbindung zu [anderen Rechnern](#andere-rechner-remote). Die Zeile ist immer da,
+auch leer — so ändert sich die Größe der Fenster nicht mit jeder Meldung. Das Menü öffnet
+`Ctrl+A` (ohne eigenen Hinweis).
 
 **Einklappen:** Jeder Abschnitt lässt sich einklappen; dann steht nur noch seine Überschrift da
 (Verzeichnisse zeigen `▸` statt `▾`). Arbeitet oder wartet darin eine Session, steht ihr Zustandssymbol vor der
@@ -562,7 +563,8 @@ ungelesenen Nachrichten ` ✉`, auf dem Client eine vom Server gestartete ` ⇆`
 Auf dem Server steht unter den Verzeichnissen jeder gekoppelte Client als eigener Abschnitt
 (`⇄ <Rechner> · online` bzw. `· offline`) mit Titel und Zustand seiner Sessions; er lässt sich ein-
 und ausklappen wie die anderen. Diese Sessions laufen auf dem Client: `Enter` zeigt nur, wo und in
-welchem Verzeichnis, Öffnen, Markieren oder Umbenennen gibt es hier nicht. Den Titel einer neuen Remote-Session bestimmt die auftraggebende
+welchem Verzeichnis, dazu die Adresse `<Rechner>/<Session-ID>`, unter der Sessions sie mit den
+Werkzeugen erreichen; Öffnen, Markieren oder Umbenennen gibt es hier nicht. Den Titel einer neuen Remote-Session bestimmt die auftraggebende
 Session (`title` bei `session_start`, angelehnt an ihren eigenen); claude-tui setzt ihn auf dem
 Client als eigenen Titel wie `Ctrl+A r`.
 
