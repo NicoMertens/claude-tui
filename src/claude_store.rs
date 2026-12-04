@@ -11,7 +11,7 @@
 use std::{
     collections::HashMap,
     fs,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, Seek, SeekFrom},
     path::{Path, PathBuf},
     thread,
     time::{Duration, SystemTime},
@@ -190,34 +190,6 @@ impl Store {
             .find(|(_, f)| f.id == id)
             .map(|(path, _)| path.clone())
     }
-}
-
-/// Hängt einen neuen Namen an das Protokoll einer nicht laufenden Session, mit denselben Einträgen,
-/// die `/rename` schreibt (`custom-title` für den Titel, `agent-name` für andere Sessions).
-pub fn append_title(jsonl: &Path, id: &str, name: &str) -> Result<()> {
-    let write = || -> std::io::Result<()> {
-        let mut file = fs::OpenOptions::new().read(true).append(true).open(jsonl)?;
-        let mut text = String::new();
-        // Eine unvollständige letzte Zeile darf den neuen Eintrag nicht verschlucken.
-        if file.seek(SeekFrom::End(0))? > 0 {
-            let mut last = [0u8];
-            file.seek(SeekFrom::End(-1))?;
-            file.read_exact(&mut last)?;
-            if last[0] != b'\n' {
-                text.push('\n');
-            }
-        }
-        let entries = [
-            serde_json::json!({"type": "custom-title", "customTitle": name, "sessionId": id}),
-            serde_json::json!({"type": "agent-name", "agentName": name, "sessionId": id}),
-        ];
-        for entry in entries {
-            text.push_str(&entry.to_string());
-            text.push('\n');
-        }
-        file.write_all(text.as_bytes())
-    };
-    write().with_context(|| format!("cannot write {}", jsonl.display()))
 }
 
 /// Löscht eine Session endgültig: die Protokolldatei `<id>.jsonl` und den gleichnamigen Ordner
@@ -494,35 +466,6 @@ mod tests {
         assert!(!file.exists() && !subdir.exists());
         store.refresh();
         assert!(store.get("abc").is_none());
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn appended_title_wins_even_after_an_unfinished_line() {
-        let root = std::env::temp_dir().join(format!("claude-tui-rename-{}", std::process::id()));
-        let project = root.join("S--demo");
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&project).expect("Testordner");
-        let file = project.join("abc.jsonl");
-        let start = r#"{"type":"user","cwd":"/demo"}
-{"type":"ai-title","aiTitle":"alt"}"#;
-        fs::write(&file, start).expect("schreiben");
-
-        append_title(&file, "abc", r#"Neu "x""#).expect("anhängen");
-        let mut store = Store::with_root(Some(root.clone()));
-        store.refresh();
-        assert_eq!(store.get("abc").expect("Session").title, r#"Neu "x""#);
-        let content = fs::read_to_string(&file).expect("lesen");
-        assert!(content.ends_with('\n'));
-        let lines: Vec<serde_json::Value> = content
-            .lines()
-            .map(|l| serde_json::from_str(l).expect("JSON-Zeile"))
-            .collect();
-        assert_eq!(lines.len(), 4, "die offene Zeile bleibt für sich");
-        assert_eq!(lines[2]["type"], "custom-title");
-        assert_eq!(lines[3]["type"], "agent-name");
-        assert_eq!(lines[3]["agentName"], r#"Neu "x""#);
-        assert_eq!(lines[3]["sessionId"], "abc");
         let _ = fs::remove_dir_all(root);
     }
 

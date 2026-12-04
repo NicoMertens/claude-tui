@@ -975,7 +975,7 @@ const NOTE_EDITOR_MAX_ROWS: usize = 12;
 /// Gewünschte Breite des Textfelds; schmaler, wenn der Platz fehlt.
 const NOTE_EDITOR_MIN_WIDTH: usize = 64;
 
-const RENAME_HINT: [&str; 1] = ["Enter rename · Esc cancel"];
+const RENAME_HINT: [&str; 1] = ["Enter rename (empty: Claude's title) · Esc cancel"];
 
 fn note_editor_hint(editor: &NoteEditor) -> &'static [&'static str] {
     match editor.kind {

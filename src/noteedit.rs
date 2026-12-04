@@ -1,8 +1,8 @@
 //! Notiz-Editor (Ctrl+A t): mehrzeiliges Eingabefeld für die Notiz einer Session. Enter speichert,
 //! Shift+Enter bricht die Zeile um, leerer Text oder Ctrl+D entfernt die Notiz.
 //!
-//! Derselbe Editor dient einzeilig zum Umbenennen einer Session (Ctrl+A r): ohne Zeilenumbruch und
-//! ohne Entfernen; leerer Text heißt Abbrechen.
+//! Derselbe Editor dient einzeilig zum Umbenennen einer Session (Ctrl+A r): ohne Zeilenumbruch;
+//! leerer Text heißt wieder Claudes Titel.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -12,7 +12,7 @@ use crate::textbuf::TextBuf;
 pub enum Outcome {
     Stay,
     Cancel,
-    /// Neue Notiz; `None` = entfernen.
+    /// Neue Notiz bzw. neuer Titel; `None` = entfernen.
     Save(Option<String>),
 }
 
@@ -81,17 +81,13 @@ impl NoteEditor {
         Outcome::Stay
     }
 
-    /// Einzeilig: Enter übernimmt den Namen, leer heißt Abbrechen.
+    /// Einzeilig: Enter übernimmt den Namen, leer heißt eigenen Titel entfernen.
     fn on_rename_key(&mut self, key: &KeyEvent) -> Outcome {
         match key.code {
             KeyCode::Esc => return Outcome::Cancel,
             KeyCode::Enter => {
                 let name = single_line(self.buf.text());
-                return if name.is_empty() {
-                    Outcome::Cancel
-                } else {
-                    Outcome::Save(Some(name))
-                };
+                return Outcome::Save((!name.is_empty()).then_some(name));
             }
             KeyCode::Home => self.buf.set_cursor(0),
             KeyCode::End => self.buf.set_cursor(self.buf.len()),
@@ -215,7 +211,7 @@ mod tests {
     }
 
     #[test]
-    fn rename_is_single_line_and_empty_cancels() {
+    fn rename_is_single_line_and_empty_removes() {
         let mut e = NoteEditor::rename("Rename".into(), "id".into(), "alt");
         assert_eq!(e.cursor_position(), (0, 3));
         e.on_key(&KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT));
@@ -231,7 +227,7 @@ mod tests {
         let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
         assert_eq!(e.on_key(&ctrl_d), Outcome::Stay);
         e.on_key(&key(KeyCode::Backspace));
-        assert_eq!(e.on_key(&key(KeyCode::Enter)), Outcome::Cancel);
+        assert_eq!(e.on_key(&key(KeyCode::Enter)), Outcome::Save(None));
     }
 
     #[test]

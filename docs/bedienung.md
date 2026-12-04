@@ -77,7 +77,7 @@ oben stehen der [Notizblock](#notizblock) (`✎ Notepad (N)`), die [Todo-Liste](
 nach Arbeitsverzeichnis (▾, alphabetisch). Jede Überschrift zeigt
 die Anzahl ihrer Sessions, z. B. `▾ C:\dev\webshop (3) ────`. In jedem Abschnitt
 stehen laufende Sessions zuerst (in der Reihenfolge, in der sie gestartet wurden, damit sie
-nicht bei jeder Ausgabe springen), danach die übrigen nach letzter Aktivität. Je Session eine Zeile: Zustandssymbol, Titel (eigener Name aus `/rename`, sonst der KI-Titel,
+nicht bei jeder Ausgabe springen), danach die übrigen nach letzter Aktivität. Je Session eine Zeile: Zustandssymbol, Titel (eigener Titel aus `Ctrl+A r`, sonst Name aus `/rename`, sonst der KI-Titel,
 sonst der letzte Prompt), Schnellwahl-Nummer (`#3`, falls vergeben, siehe
 [Schnellwahl](#schnellwahl-altzahl--ctrlzahl)), Fensternummer (`[1]`, falls sichtbar) und die Zeit seit der letzten
 Aktivität (`now`, `5m`, `3h`, `2d`); bei einer wartenden Session ist das die Wartezeit. Laufende Sessions ohne Fenster
@@ -344,14 +344,12 @@ kommt die Fensterauswahl. Endet ihr Prozess oder bekommt sie wieder ein Fenster,
 Einträge fehlt der Menüpunkt. Notizblock, Todo-Liste und Notizübersicht werden nicht gemerkt, und
 nach einem Neustart ist die Auswahl leer (dann läuft keine Session mehr).
 
-**Umbenennen:** `r` („Rename …“) öffnet ein Eingabefeld mit dem bisherigen Namen der Session; `Enter` übernimmt,
-`Esc` bricht ab (leer ebenso). Der Name ist derselbe wie bei `/rename` in Claude Code: Titel in
-Liste und Fensterleiste und Name für andere Sessions (`@name`).
-
-- **Laufende Session:** claude-tui gibt `/rename <Name>` in die Session ein. Das geht nur im
-  Leerlauf – arbeitet sie oder wartet auf eine Antwort, kommt ein Hinweis und nichts passiert.
-- **Nicht laufende Session:** Der Name wird wie von `/rename` ins Protokoll geschrieben.
-- **Anderswo laufende Session:** nicht möglich, dort mit `/rename` umbenennen.
+**Umbenennen:** `r` („Rename …“) öffnet ein Eingabefeld mit dem bisherigen Titel der Session; `Enter` übernimmt,
+`Esc` bricht ab. Der Titel gilt nur in claude-tui (Liste, Fensterleiste, Menüs) und bleibt über einen
+Neustart erhalten (`state.json`); das geht für jede Session, ob laufend, gespeichert oder anderswo
+laufend. Claude Code erfährt davon nichts: Sein Titel (`/resume`) und der Name für andere Sessions
+(`@name`) bleiben, so dass man einer Session weiter sagen kann „frag Session `dataline-96`“. Ein
+leeres Feld (oder Claudes eigener Titel) entfernt den eigenen Titel wieder.
 
 **Verzeichnisauswahl:** Vor jeder neuen Session (`n`) fragt claude-tui im Overlay, in
 welchem Verzeichnis sie starten soll — erst danach kommt, falls nötig, die Fensterauswahl.

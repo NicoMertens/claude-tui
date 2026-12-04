@@ -140,6 +140,9 @@ pub struct App {
     shown: Vec<(SessionId, String)>,
     /// Notiz je Claude-ID (Ctrl+A t); bleibt über `state.json` erhalten.
     pub notes: BTreeMap<String, String>,
+    /// Eigener Titel je Claude-ID (Ctrl+A r); ersetzt in der Liste Claudes Titel, ohne Claude Code
+    /// oder den `@name` zu ändern. Bleibt über `state.json` erhalten.
+    titles: BTreeMap<String, String>,
     /// Gruppen-Dialog (Ctrl+A g).
     pub group_picker: Option<GroupPicker>,
     /// Notiz-Editor (Ctrl+A t).
@@ -259,6 +262,7 @@ impl App {
             closed: Vec::new(),
             shown: Vec::new(),
             notes: BTreeMap::new(),
+            titles: BTreeMap::new(),
             group_picker: None,
             note_editor: None,
             notepad,
@@ -317,6 +321,7 @@ impl App {
         app.important = std::mem::take(&mut saved.important);
         app.seen_colors = std::mem::take(&mut saved.colors);
         app.notes = std::mem::take(&mut saved.notes);
+        app.titles = std::mem::take(&mut saved.titles);
         // Fehlt eine der Sessions im Cache (erster Start, neue Session), erst nach dem Einlesen.
         let known = saved
             .windows
@@ -363,7 +368,7 @@ impl App {
                 Some(None) => {
                     self.notice = Some(format!(
                         "\"{}\" runs elsewhere – not reopened",
-                        stored.title
+                        self.titles.get(&claude_id).unwrap_or(&stored.title)
                     ));
                     continue;
                 }
@@ -952,6 +957,9 @@ impl App {
             if let Some(note) = self.notes.remove(&old) {
                 self.notes.insert(new.clone(), note);
             }
+            if let Some(title) = self.titles.remove(&old) {
+                self.titles.insert(new.clone(), title);
+            }
             if let Some(editor) = self.note_editor.as_mut().filter(|e| e.target == old) {
                 editor.target.clone_from(&new);
             }
@@ -989,6 +997,9 @@ impl App {
             }
             if let Some(note) = self.notes.remove(&old) {
                 self.notes.insert(new.clone(), note);
+            }
+            if let Some(title) = self.titles.remove(&old) {
+                self.titles.insert(new.clone(), title);
             }
             if let Some(editor) = self.note_editor.as_mut().filter(|e| e.target == old) {
                 editor.target.clone_from(new);
@@ -1039,10 +1050,13 @@ impl App {
             self.started,
             SystemTime::now(),
         );
-        let old = std::mem::replace(
-            &mut self.groups,
-            list::build(stored, &running, &elsewhere, &self.group_of),
-        );
+        let mut groups = list::build(stored, &running, &elsewhere, &self.group_of);
+        for entry in groups.iter_mut().flat_map(|g| &mut g.entries) {
+            if let Some(title) = self.titles.get(&entry.claude_id) {
+                entry.title.clone_from(title);
+            }
+        }
+        let old = std::mem::replace(&mut self.groups, groups);
         self.list_dirty = false;
         self.last_list = Instant::now();
         let cursor_before = self.cursor.clone();
@@ -1127,8 +1141,7 @@ impl App {
                     self.note_editor = None;
                     match (kind, text) {
                         (EditorKind::Note, note) => self.apply_note(target, note),
-                        (EditorKind::Rename, Some(name)) => self.apply_rename(&target, &name)?,
-                        (EditorKind::Rename, None) => {}
+                        (EditorKind::Rename, name) => self.apply_rename(target, name),
                     }
                 }
             }
@@ -2238,45 +2251,31 @@ impl App {
         self.note_editor = Some(NoteEditor::rename(title, target, &name));
     }
 
-    /// Gibt der Session einen neuen Namen. Eine laufende bekommt `/rename` als Eingabe: Claude Code
-    /// hält den Namen im Speicher und schriebe einen direkt ins Protokoll gesetzten später wieder
-    /// zurück. Deshalb nur im Leerlauf, sonst landete der Befehl etwa in einer Rückfrage. Eine
-    /// nicht laufende bekommt dieselben Einträge wie bei `/rename` ins Protokoll.
-    fn apply_rename(&mut self, claude_id: &str, name: &str) -> Result<()> {
-        let Some(entry) = list::flatten(&self.groups).find(|e| e.claude_id == claude_id) else {
-            return Ok(());
-        };
-        if entry.title == name {
-            return Ok(());
-        }
-        let external = entry.external;
-        // Wartet sie noch in der Startreihe, liest Claude Code den Namen beim Start aus dem Protokoll.
-        let running = entry
-            .running
-            .filter(|&id| self.session(id).is_some_and(|s| !s.is_pending()));
-        if let Some(session) = running.and_then(|id| self.session_mut(id)) {
-            if session.status != Status::Idle {
-                self.flash_notice(
-                    "rename needs an idle session – try again when it is done".into(),
-                );
-                return Ok(());
+    /// Gibt der Session einen eigenen Titel in claude-tui (`None` = wieder Claudes Titel). Claude
+    /// Code erfährt davon nichts: sein Titel und der `@name` bleiben, so dass andere Sessions sie
+    /// weiter unter dem kurzen Namen finden. Ein Titel gleich Claudes eigenem wird nicht gespeichert.
+    fn apply_rename(&mut self, claude_id: String, name: Option<String>) {
+        let claude_title = self
+            .store
+            .get(&claude_id)
+            .map_or_else(|| NEW_SESSION_TITLE.to_string(), |s| s.title);
+        let message = match name.filter(|n| *n != claude_title) {
+            Some(name) => {
+                let message = format!("renamed to \"{name}\"");
+                if self.titles.get(&claude_id) == Some(&name) {
+                    return;
+                }
+                self.titles.insert(claude_id, name);
+                message
             }
-            session.write(format!("/rename {name}").as_bytes())?;
-            session.write(b"\r")?;
-        } else if external {
-            self.flash_notice("session runs elsewhere – rename it there".into());
-            return Ok(());
-        } else {
-            let path = self
-                .store
-                .path_of(claude_id)
-                .context("session has no log to rename")?;
-            claude_store::append_title(&path, claude_id, name)?;
-            self.store.refresh();
-            self.rebuild_list();
-        }
-        self.flash_notice(format!("renamed to \"{name}\""));
-        Ok(())
+            None if self.titles.remove(&claude_id).is_some() => {
+                format!("title reset to \"{claude_title}\"")
+            }
+            None => return,
+        };
+        self.flash_notice(message);
+        self.save_state();
+        self.rebuild_list();
     }
 
     /// Speichert die Notiz der Session (`None` = entfernen).
@@ -2362,7 +2361,8 @@ impl App {
         let grouped = self.group_of.remove(claude_id).is_some();
         let important = self.important.remove(claude_id);
         let noted = self.notes.remove(claude_id).is_some();
-        if tagged || grouped || important || noted {
+        let titled = self.titles.remove(claude_id).is_some();
+        if tagged || grouped || important || noted || titled {
             self.save_state();
         }
         // Überholte Protokolle vor einer Verlegung gehören zur Session und gehen mit.
@@ -2602,6 +2602,7 @@ impl App {
             important: &mut self.important,
             colors: &mut self.seen_colors,
             notes: &mut self.notes,
+            titles: &mut self.titles,
         };
         if per_session.forget_unknown(known) {
             self.save_state();
@@ -2675,6 +2676,7 @@ impl App {
             important: self.important.clone(),
             colors: self.seen_colors.clone(),
             notes: self.notes.clone(),
+            titles: self.titles.clone(),
         };
         // Komfortfunktion: lässt sich der Zustand nicht speichern, läuft alles andere weiter.
         let _ = state::save(&state);

@@ -54,6 +54,9 @@ pub struct State {
     /// Claude-Session-ID → Notiz (Ctrl+A t).
     #[serde(default)]
     pub notes: BTreeMap<String, String>,
+    /// Claude-Session-ID → eigener Titel in claude-tui (Ctrl+A r), statt Claudes Titel.
+    #[serde(default)]
+    pub titles: BTreeMap<String, String>,
     /// Fensterindex des Notizblocks (sein Platz in `windows` bleibt `""`).
     #[serde(default)]
     pub notepad_window: Option<usize>,
@@ -74,13 +77,14 @@ pub fn load() -> State {
 }
 
 /// Was an einzelnen Claude-Sessions hängt: Schnellwahl-Nummern, Gruppen, Wichtig-Kennzeichen,
-/// Notizen.
+/// Notizen, eigene Titel.
 pub struct PerSession<'a> {
     pub tags: &'a mut Tags,
     pub groups: &'a mut Assignments,
     pub important: &'a mut BTreeSet<String>,
     pub colors: &'a mut BTreeMap<String, String>,
     pub notes: &'a mut BTreeMap<String, String>,
+    pub titles: &'a mut BTreeMap<String, String>,
 }
 
 impl PerSession<'_> {
@@ -95,6 +99,7 @@ impl PerSession<'_> {
                 s.important.len(),
                 s.colors.len(),
                 s.notes.len(),
+                s.titles.len(),
             )
         };
         let before = counts(&self);
@@ -103,6 +108,7 @@ impl PerSession<'_> {
         self.important.retain(|id| known.contains(id.as_str()));
         self.colors.retain(|id, _| known.contains(id.as_str()));
         self.notes.retain(|id, _| known.contains(id.as_str()));
+        self.titles.retain(|id, _| known.contains(id.as_str()));
         counts(&self) != before
     }
 }
@@ -133,6 +139,7 @@ mod tests {
             important: BTreeSet::from(["a".to_string()]),
             colors: BTreeMap::from([("a".to_string(), "yellow".to_string())]),
             notes: BTreeMap::from([("b".to_string(), "x\ny".to_string())]),
+            titles: BTreeMap::from([("a".to_string(), "Eigener Titel".to_string())]),
             notepad_window: Some(0),
             todo_window: Some(2),
             notes_window: Some(3),
@@ -151,6 +158,7 @@ mod tests {
         let mut important = BTreeSet::from(["a".to_string(), "gone".to_string()]);
         let mut colors = BTreeMap::from([("gone".to_string(), "yellow".to_string())]);
         let mut notes = BTreeMap::from([("gone".to_string(), "n".to_string())]);
+        let mut titles = BTreeMap::from([("gone".to_string(), "t".to_string())]);
         let mut forget = |known: &[&str]| {
             PerSession {
                 tags: &mut tags,
@@ -158,6 +166,7 @@ mod tests {
                 important: &mut important,
                 colors: &mut colors,
                 notes: &mut notes,
+                titles: &mut titles,
             }
             .forget_unknown(known.iter().copied())
         };
@@ -171,6 +180,7 @@ mod tests {
         assert_eq!(important, BTreeSet::from(["a".to_string()]));
         assert!(colors.is_empty());
         assert!(notes.is_empty());
+        assert!(titles.is_empty());
     }
 
     #[test]
@@ -189,6 +199,7 @@ mod tests {
         assert!(state.recent_groups.is_empty());
         assert!(state.important.is_empty());
         assert!(state.notes.is_empty());
+        assert!(state.titles.is_empty());
         assert_eq!(state.windows, ["a"]);
     }
 

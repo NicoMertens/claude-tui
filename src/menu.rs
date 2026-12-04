@@ -120,7 +120,7 @@ pub const RECENTLY_CLOSED: Entry = entry(
 pub const RENAME: Entry = entry(
     'r',
     "Rename …",
-    "Rename the session; a running one must be idle (passed to Claude Code as /rename)",
+    "Give the session its own title in claude-tui; Claude Code and its @name stay unchanged",
 );
 pub const DELETE: Entry = entry(
     'x',
