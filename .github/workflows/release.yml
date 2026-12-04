@@ -1,7 +1,8 @@
 name: Release
 
 # Jeder Push auf `release` baut alle Plattformen und legt das GitHub-Release v<Version aus Cargo.toml>
-# samt Tag an. Ist die Version schon veröffentlicht, bricht der Lauf vor dem Build ab.
+# samt Tag an. Ist die Version schon veröffentlicht oder fehlt ihr Abschnitt in CHANGELOG.md, bricht
+# der Lauf vor dem Build ab.
 on:
   push:
     branches: [release]
@@ -29,6 +30,26 @@ jobs:
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Release-Notes aus CHANGELOG.md
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          # Abschnitt `## <Version>` bis zur nächsten Überschrift dieser Ebene; Leerzeilen am Anfang
+          # und Ende fallen weg.
+          awk -v v="$version" '
+            /^## / { inside = ($2 == v); next }
+            !inside { next }
+            /^[[:space:]]*$/ { if (started) blank++; next }
+            { for (; blank > 0; blank--) print ""; started = 1; print }
+          ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md hat keinen Eintrag für $version."
+            exit 1
+          fi
+          cat notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: notes.md
 
   build:
     needs: version
@@ -81,8 +102,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: claude-tui-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
       - name: Prüfsummen
         run: cd dist && sha256sum * > sha256.sum
       - uses: softprops/action-gh-release@v2
@@ -90,4 +115,6 @@ jobs:
           tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
           files: dist/*
+          body_path: notes.md
+          # Hängt den Link „Full Changelog“ an den Text aus CHANGELOG.md an.
           generate_release_notes: true

@@ -25,7 +25,7 @@ von Cargo, im Git ignoriert und jederzeit mit `cargo clean` löschbar.
 | Workflow | Auslöser | Was passiert |
 |---|---|---|
 | `ci.yml` | Push auf `develop`, Pull Request | `cargo fmt --check`, `clippy -D warnings`, `cargo test` auf Windows, Linux, macOS |
-| `release.yml` | Push auf `release` (oder manuell) | Version aus `Cargo.toml` lesen, Build für 5 Ziele, GitHub-Release mit Tag `v<Version>`, Binaries und Prüfsummen |
+| `release.yml` | Push auf `release` (oder manuell) | Version aus `Cargo.toml` lesen, ihren Abschnitt aus `CHANGELOG.md` holen, Build für 5 Ziele, GitHub-Release mit Tag `v<Version>`, Beschreibung, Binaries und Prüfsummen |
 
 Ziele: `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`,
 `aarch64-apple-darwin`, `x86_64-apple-darwin`.
@@ -40,12 +40,23 @@ SHA-256-Prüfsummen aller Dateien (prüfen mit `sha256sum -c sha256.sum`).
 darin Binary und `README.md`), weil der Updater bis v0.5.0 danach sucht. Fällt weg, sobald keine
 dieser Versionen mehr im Einsatz ist.
 
+## Änderungsliste
+
+`CHANGELOG.md` führt je Version (`## 1.17.0`) die wichtigsten Neuerungen für Nutzer, auf Deutsch, ein
+Punkt je Zeile. Ein Eintrag entsteht mit der Änderung selbst, nicht erst beim Release; interne
+Umbauten und kleine Korrekturen ohne spürbare Wirkung gehören nicht hinein.
+
+Beim Release wird der Abschnitt der Version aus `Cargo.toml` zur Beschreibung des GitHub-Releases,
+GitHub hängt den Link „Full Changelog“ an. Fehlt der Abschnitt oder ist er leer, bricht der Lauf vor
+dem Build ab.
+
 ## Release erstellen
 
 Released wird die Version, die gerade in `develop` steht; erst danach wird sie für die nächste
 Runde erhöht.
 
-1. `develop` in `release` mergen und pushen:
+1. Prüfen, dass `CHANGELOG.md` für diese Version vollständig ist.
+2. `develop` in `release` mergen und pushen:
 
    ```
    git checkout release
@@ -53,9 +64,10 @@ Runde erhöht.
    git push origin release
    ```
 
-   Der Workflow legt Tag `v<Version>` und Release mit automatisch erzeugten Release-Notes an.
-2. Zurück auf `develop` die Version in `Cargo.toml` erhöhen (z. B. `0.1.0` → `0.2.0`), `cargo build`
-   aktualisiert `Cargo.lock`, beides committen und pushen.
+   Der Workflow legt Tag `v<Version>` und Release mit der Beschreibung aus `CHANGELOG.md` an.
+3. Zurück auf `develop` die Version in `Cargo.toml` erhöhen (z. B. `0.1.0` → `0.2.0`), `cargo build`
+   aktualisiert `Cargo.lock`; in `CHANGELOG.md` oben einen leeren Abschnitt für die neue Version
+   anlegen, alles committen und pushen.
 
 Wird die Erhöhung vergessen, bricht der nächste Release-Lauf vor dem Build ab, weil es den Tag
 schon gibt. Weil `release` nur per Fast-Forward nachgezogen wird, enthält er nie eigene Commits.

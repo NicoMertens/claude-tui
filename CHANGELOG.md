@@ -1,0 +1,12 @@
+# Änderungen
+
+Je Version die wichtigsten Neuerungen für Nutzer, ein Punkt je Zeile (GitHub bricht im Release-Text
+jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als Beschreibung
+übernommen (siehe [docs/release.md](docs/release.md)).
+
+## 1.17.0
+
+## 1.16.0
+
+- Die Fensterleiste zeigt hinter dem Titel den Namen, unter dem andere Claude-Sessions diese Session finden (z. B. `@dataline-96`). Ohne `/rename` weicht er vom angezeigten Titel ab – wer Claude eine andere Session nennen will, nimmt diesen Namen.
+- Mit `/color` gesetzte Farben markieren eine Session als wichtig, jetzt auch Farben, die schon vor dem Start von claude-tui gesetzt waren. Ein mit `Ctrl+A w` geänderter Stand bleibt über Neustarts erhalten, solange die Farbe gleich bleibt.
