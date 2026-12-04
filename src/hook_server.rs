@@ -27,7 +27,7 @@ use std::{
 
 use serde_json::Value;
 
-use crate::{hooks, trace};
+use crate::{hooks, remote, trace};
 
 /// Header mit der Claude-ID, unter der claude-tui die Session führt.
 pub const SESSION_HEADER: &str = "X-Claude-Tui-Session";
@@ -49,7 +49,7 @@ pub fn start() -> Option<String> {
     let port = listener.local_addr().ok()?.port();
     let token = uuid::Uuid::new_v4().simple().to_string();
     let url = format!("http://127.0.0.1:{port}/hook/{token}");
-    let path: Arc<str> = format!("/hook/{token}").into();
+    let paths: Arc<[String; 2]> = Arc::new([format!("/hook/{token}"), format!("/api/{token}")]);
     let active = Arc::new(AtomicUsize::new(0));
     thread::Builder::new()
         .name("hook-server".into())
@@ -59,13 +59,13 @@ pub fn start() -> Option<String> {
                 let Some(slot) = Slot::take(&active) else {
                     continue;
                 };
-                let path = Arc::clone(&path);
+                let paths = Arc::clone(&paths);
                 // Scheitert der Start, fällt die Closure samt `slot` — der Zähler stimmt weiter.
                 let _ = thread::Builder::new()
                     .name("hook-request".into())
                     .spawn(move || {
                         let _slot = slot;
-                        handle(stream, &path);
+                        handle(stream, &paths);
                     });
             }
         })
@@ -91,7 +91,10 @@ impl Drop for Slot {
     }
 }
 
-fn handle(stream: TcpStream, expected_path: &str) {
+/// Pfad der lokalen Schnittstelle für den MCP-Server (siehe `remote::api`).
+const API_ROUTE: usize = 1;
+
+fn handle(stream: TcpStream, paths: &[String; 2]) {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let Ok(mut writer) = stream.try_clone() else {
@@ -101,7 +104,20 @@ fn handle(stream: TcpStream, expected_path: &str) {
         inner: stream,
         until: Instant::now() + REQUEST_DEADLINE,
     };
-    let status = match read_request(BufReader::new(reader), expected_path) {
+    let request = read_request(BufReader::new(reader), paths);
+    if let Some(request) = request.as_ref().ok().filter(|r| r.route == API_ROUTE) {
+        let answer = remote::api::dispatch(request.session.clone(), &request.body);
+        let body = answer.to_string();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = writer.write_all(response.as_bytes());
+        let _ = writer.flush();
+        return;
+    }
+    let status = match request {
         Ok(request) => {
             if let Ok(input) = serde_json::from_slice::<Value>(&request.body) {
                 let event = input
@@ -153,6 +169,8 @@ impl<R: Read> Read for Deadline<R> {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Request {
+    /// Index des Pfads in der Liste der erwarteten Pfade.
+    route: usize,
     session: Option<String>,
     body: Vec<u8>,
 }
@@ -166,14 +184,16 @@ enum Reject {
 
 /// Liest eine HTTP/1.1-Anfrage: Zeile, Header, Body per `Content-Length` oder `chunked`. Methode und
 /// Pfad werden vor den Headern geprüft, damit ohne Token kein Speicher für einen Body anfällt.
-fn read_request(mut reader: impl BufRead, expected_path: &str) -> Result<Request, Reject> {
+fn read_request(mut reader: impl BufRead, expected_paths: &[String]) -> Result<Request, Reject> {
     let line = read_line(&mut reader)?;
     let mut parts = line.split_whitespace();
     let method = parts.next().ok_or(Reject::BadRequest)?;
     let path = parts.next().ok_or(Reject::BadRequest)?;
-    if method != "POST" || path != expected_path {
-        return Err(Reject::NotFound);
-    }
+    let route = expected_paths
+        .iter()
+        .position(|p| p == path)
+        .filter(|_| method == "POST")
+        .ok_or(Reject::NotFound)?;
     let mut length = None;
     let mut chunked = false;
     let mut session = None;
@@ -185,7 +205,11 @@ fn read_request(mut reader: impl BufRead, expected_path: &str) -> Result<Request
             } else {
                 read_body(&mut reader, length.unwrap_or(0))?
             };
-            return Ok(Request { session, body });
+            return Ok(Request {
+                route,
+                session,
+                body,
+            });
         }
         let (name, value) = line.split_once(':').ok_or(Reject::BadRequest)?;
         let value = value.trim();
@@ -261,20 +285,25 @@ fn read_chunked(reader: &mut impl BufRead) -> Result<Vec<u8>, Reject> {
 mod tests {
     use super::*;
 
-    const PATH: &str = "/hook/abc";
+    fn paths() -> Vec<String> {
+        vec!["/hook/abc".to_string(), "/api/abc".to_string()]
+    }
 
     #[test]
     fn request_with_content_length_is_parsed() {
         let raw = b"POST /hook/abc HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nx-claude-tui-session: s-1\r\nContent-Length: 2\r\n\r\n{}";
-        let request = read_request(&raw[..], PATH).expect("Anfrage");
+        let request = read_request(&raw[..], &paths()).expect("Anfrage");
         assert_eq!(request.session.as_deref(), Some("s-1"));
         assert_eq!(request.body, b"{}");
+        assert_eq!(request.route, 0);
+        let api = b"POST /api/abc HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}";
+        assert_eq!(read_request(&api[..], &paths()).expect("API").route, 1);
     }
 
     #[test]
     fn chunked_body_is_joined() {
         let raw = b"POST /hook/abc HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n{\"a\r\n4\r\n\":1}\r\n0\r\n\r\n";
-        let request = read_request(&raw[..], PATH).expect("Anfrage");
+        let request = read_request(&raw[..], &paths()).expect("Anfrage");
         assert_eq!(request.body, b"{\"a\":1}");
         assert_eq!(request.session, None);
     }
@@ -282,24 +311,27 @@ mod tests {
     #[test]
     fn get_wrong_token_and_garbage_are_rejected() {
         let get = b"GET /hook/abc HTTP/1.1\r\n\r\n";
-        assert_eq!(read_request(&get[..], PATH), Err(Reject::NotFound));
+        assert_eq!(read_request(&get[..], &paths()), Err(Reject::NotFound));
         let wrong = b"POST /hook/other HTTP/1.1\r\n\r\n";
-        assert_eq!(read_request(&wrong[..], PATH), Err(Reject::NotFound));
-        assert_eq!(read_request(&b"\r\n"[..], PATH), Err(Reject::BadRequest));
-        assert_eq!(read_request(&b""[..], PATH), Err(Reject::BadRequest));
+        assert_eq!(read_request(&wrong[..], &paths()), Err(Reject::NotFound));
+        assert_eq!(
+            read_request(&b"\r\n"[..], &paths()),
+            Err(Reject::BadRequest)
+        );
+        assert_eq!(read_request(&b""[..], &paths()), Err(Reject::BadRequest));
     }
 
     #[test]
     fn wrong_token_is_rejected_before_the_body_is_read() {
         // Riesige Längenangabe ohne Body: ohne Token kein Lesen, kein Speicher.
         let raw = b"POST /hook/other HTTP/1.1\r\nContent-Length: 60000000\r\n\r\n";
-        assert_eq!(read_request(&raw[..], PATH), Err(Reject::NotFound));
+        assert_eq!(read_request(&raw[..], &paths()), Err(Reject::NotFound));
     }
 
     #[test]
     fn overflowing_chunk_size_is_rejected_without_panic() {
         let raw = b"POST /hook/abc HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\nffffffffffffffff\r\n";
-        assert_eq!(read_request(&raw[..], PATH), Err(Reject::BadRequest));
+        assert_eq!(read_request(&raw[..], &paths()), Err(Reject::BadRequest));
     }
 
     #[test]
@@ -309,11 +341,11 @@ mod tests {
             MAX_BODY + 1
         );
         assert_eq!(
-            read_request(too_big.as_bytes(), PATH),
+            read_request(too_big.as_bytes(), &paths()),
             Err(Reject::BadRequest)
         );
         let short = b"POST /hook/abc HTTP/1.1\r\nContent-Length: 10\r\n\r\n{}";
-        assert_eq!(read_request(&short[..], PATH), Err(Reject::BadRequest));
+        assert_eq!(read_request(&short[..], &paths()), Err(Reject::BadRequest));
     }
 
     #[test]
@@ -323,14 +355,17 @@ mod tests {
             "a".repeat(10_000)
         );
         assert_eq!(
-            read_request(long_line.as_bytes(), PATH),
+            read_request(long_line.as_bytes(), &paths()),
             Err(Reject::BadRequest)
         );
         let many = format!(
             "POST /hook/abc HTTP/1.1\r\n{}\r\n",
             "X: y\r\n".repeat(MAX_HEADERS + 1)
         );
-        assert_eq!(read_request(many.as_bytes(), PATH), Err(Reject::BadRequest));
+        assert_eq!(
+            read_request(many.as_bytes(), &paths()),
+            Err(Reject::BadRequest)
+        );
     }
 
     #[test]

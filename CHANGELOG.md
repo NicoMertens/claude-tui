@@ -6,6 +6,8 @@ jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als
 
 ## 1.19.0
 
+- Sessions können Arbeit an andere Rechner abgeben: `Ctrl+A l` macht claude-tui zum Server (Port) oder Client (Server und Port), verschlüsselt mit dem Noise-Protokoll und nach Bestätigung eines Kopplungscodes. Über die Werkzeuge des MCP-Servers `claude-tui` startet eine Session auf dem Server eine Session auf einem Client, beide schicken sich Nachrichten und kopieren einzelne Dateien; Nachrichten tippt claude-tui ein, sobald die Empfängerin fertig ist.
+
 ## 1.18.0
 
 - Kopfzeilen ohne Fokus sind dunkelblau statt grau, die Kennung `[n]` auf gedämpft blauem Feld: so sind sie nicht mehr mit Claudes grau hinterlegter Prompt-Zeile zu verwechseln.

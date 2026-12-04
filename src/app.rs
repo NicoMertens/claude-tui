@@ -10,6 +10,10 @@ use anyhow::{Context as _, Result};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
+mod remote;
+
+use remote::RemoteState;
+
 use crate::{
     claude_store::{self, Store},
     closed,
@@ -28,6 +32,7 @@ use crate::{
     notelist::{self, NoteList},
     notepad::Notepad,
     recent,
+    remotepick::{Outcome as RemoteOutcome, RemotePicker},
     selection::{self, Cell, Selection},
     session::{self, Session, Status},
     state::{self, State},
@@ -158,6 +163,10 @@ pub struct App {
     pub menu: Option<Menu>,
     /// Verzeichnisauswahl vor dem Start einer neuen Session.
     pub dir_picker: Option<DirPicker>,
+    /// Dialog „Remote“ (Ctrl+A l).
+    pub remote_picker: Option<RemotePicker>,
+    /// Verbindung zu anderen Rechnern (siehe `app/remote.rs`).
+    pub remote: RemoteState,
     /// Hinweis unten in der Sessionliste (z. B. Startfehler); verschwindet mit der nächsten Taste,
     /// befristete Hinweise zusätzlich nach [`FLASH_DURATION`].
     pub notice: Option<String>,
@@ -271,6 +280,8 @@ impl App {
             help: None,
             menu: None,
             dir_picker: None,
+            remote_picker: None,
+            remote: RemoteState::new(),
             notice: None,
             notice_expiry: None,
             selection: None,
@@ -333,6 +344,10 @@ impl App {
         } else {
             trace::mark("app: restore waits for sessions");
             app.pending_restore = Some(saved);
+        }
+        app.start_remote();
+        if let Some(error) = &app.remote.error {
+            app.notice = Some(error.clone());
         }
         app.rebuild_list();
         trace::mark("app: ready");
@@ -869,6 +884,7 @@ impl App {
         }
         // Die Liste hängt auch von der Uhr ab (`ENDED_GRACE`, `external::RECENT_WRITE`); daher
         // außer nach Änderungen auch regelmäßig neu bauen — aber nicht in jedem Durchlauf.
+        let remote_changed = self.remote_tick();
         let list_changed =
             (self.list_dirty || self.last_list.elapsed() >= LIST_INTERVAL) && self.rebuild_list();
         let update_after = (
@@ -878,6 +894,7 @@ impl App {
         );
         statuses_changed
             || list_changed
+            || remote_changed
             || self.notice != notice_before
             || update_after != update_before
     }
@@ -1119,6 +1136,17 @@ impl App {
             }
             return Ok(());
         }
+        if let Some(picker) = self.remote_picker.as_mut() {
+            match picker.on_key(&key) {
+                RemoteOutcome::Stay => {}
+                RemoteOutcome::Cancel => self.remote_picker = None,
+                RemoteOutcome::Save(choice) => {
+                    self.remote_picker = None;
+                    self.apply_remote(choice);
+                }
+            }
+            return Ok(());
+        }
         if let Some(picker) = self.group_picker.as_mut() {
             match picker.on_key(&key) {
                 GroupOutcome::Stay => {}
@@ -1156,7 +1184,12 @@ impl App {
         if let Some(menu) = self.menu.as_mut() {
             match menu.on_key(&key) {
                 Outcome::Stay => {}
-                Outcome::Close => self.menu = None,
+                Outcome::Close => {
+                    // Eine weggedrückte Kopplungsfrage gilt als „No“, sonst wartete der Client.
+                    if let Some(Purpose::Pair(peer)) = self.menu.take().and_then(|m| m.purpose) {
+                        self.decide_pairing(&peer, false);
+                    }
+                }
                 Outcome::Run(action) => {
                     let purpose = self.menu.take().and_then(|m| m.purpose);
                     self.run(action, purpose)?;
@@ -1236,6 +1269,7 @@ impl App {
             || self.help.is_some()
             || self.dir_picker.is_some()
             || self.group_picker.is_some()
+            || self.remote_picker.is_some()
             || self.note_editor.is_some()
         {
             return false;
@@ -1258,6 +1292,10 @@ impl App {
             return Ok(());
         }
         if let Some(picker) = self.group_picker.as_mut() {
+            picker.paste(text);
+            return Ok(());
+        }
+        if let Some(picker) = self.remote_picker.as_mut() {
             picker.paste(text);
             return Ok(());
         }
@@ -1553,6 +1591,7 @@ impl App {
         self.help = None;
         self.dir_picker = None;
         self.group_picker = None;
+        self.remote_picker = None;
         self.note_editor = None;
     }
 
@@ -2111,6 +2150,12 @@ impl App {
             }
             Action::CollapseAll(collapsed) => self.set_all_collapsed(collapsed),
             Action::Help => self.help = Some(Help::default()),
+            Action::Remote => self.open_remote_picker(),
+            Action::Pair(accept) => {
+                if let Some(Purpose::Pair(peer)) = purpose {
+                    self.decide_pairing(&peer, accept);
+                }
+            }
             Action::Quit => {
                 let running = self
                     .sessions
@@ -2147,7 +2192,8 @@ impl App {
                 Purpose::Delete(_)
                 | Purpose::DeleteMany(_)
                 | Purpose::OpenElsewhere(..)
-                | Purpose::Reopen(_),
+                | Purpose::Reopen(_)
+                | Purpose::Pair(_),
             )
             | None => {}
         }
@@ -2420,7 +2466,8 @@ impl App {
             Purpose::Delete(_)
             | Purpose::DeleteMany(_)
             | Purpose::OpenElsewhere(..)
-            | Purpose::Reopen(_) => return,
+            | Purpose::Reopen(_)
+            | Purpose::Pair(_) => return,
         };
         self.menu = Some(Menu::pick_window(purpose, title, self.windows.occupied()));
     }
@@ -2744,6 +2791,8 @@ impl App {
                 extra.push("--settings".to_string());
                 extra.push(file.to_string_lossy().into_owned());
             }
+            // Zuletzt: `--mcp-config` nimmt mehrere Werte und schluckte sonst folgende Argumente.
+            extra.extend(self.remote_args());
         }
         // Meldung eines früheren Laufs derselben Claude-Session gilt nicht mehr.
         hooks::clear(&claude_id);

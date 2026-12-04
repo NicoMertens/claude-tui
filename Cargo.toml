@@ -20,6 +20,7 @@ sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 unicode-width = "0.2"
 vt100 = "0.18"
+snow = { version = "0.10", default-features = false, features = ["std", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
 
 # Rückfall für Updates, wenn curl fehlt: HTTPS über das TLS des Betriebssystems (siehe http.rs).
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]

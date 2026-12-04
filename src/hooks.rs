@@ -30,6 +30,12 @@ pub fn start_server() {
     SERVER_URL.get_or_init(hook_server::start);
 }
 
+/// URL der lokalen Schnittstelle für den MCP-Server (`remote::api`); `None` ohne Hook-Server.
+pub fn api_url() -> Option<String> {
+    let url = SERVER_URL.get()?.as_deref()?;
+    Some(url.replacen("/hook/", "/api/", 1))
+}
+
 /// Umgebungsvariable mit der Claude-ID, unter der claude-tui den Prozess gestartet hat. Sie bleibt
 /// gleich, wenn Claude im selben Prozess die Session wechselt (`/clear`, `/resume`); die Meldungen
 /// laufen weiter unter dieser Start-ID, die aktuelle `session_id` steht im Event-JSON (siehe
@@ -374,6 +380,8 @@ enum Target<'a> {
 /// weil ein langsamer Start sonst jeden Prompt und jedes Werkzeug blockiert; dafür kann eine
 /// verspätete Meldung kurz eine neuere überschreiben, bis das nächste Event kommt.
 ///
+/// `permissions`: die Werkzeuge von `claude-tui mcp` ohne Rückfrage (siehe [`MCP_PERMISSION`]).
+///
 /// `disableAgentView`: Mit Agent View verlegt Claude Code eine Session bei `/resume` oder `←` in
 /// einen Hintergrund-Job und hängt das Fenster nur noch daran; welche Session es dann zeigt, lässt
 /// sich von außen nicht verlässlich feststellen. Ohne Agent View wechselt `/resume` im selben
@@ -414,7 +422,11 @@ fn settings(target: &Target) -> Value {
             (event.to_string(), json!([{ "hooks": [handler] }]))
         })
         .collect();
-    json!({ "hooks": hooks, "disableAgentView": true })
+    json!({
+        "hooks": hooks,
+        "disableAgentView": true,
+        "permissions": { "allow": [MCP_PERMISSION] },
+    })
 }
 
 /// `curl`-Argumente: Event-JSON von stdin an den Hook-Server, Session-ID als Header aus
@@ -490,18 +502,62 @@ fn ensure_settings(
     Ok(())
 }
 
-/// Entfernt die Hook-Einstellungen dieses Laufs (beim Beenden).
+/// Entfernt die Hook-Einstellungen und die MCP-Konfiguration dieses Laufs (beim Beenden).
 pub fn remove_settings() {
     if let Some(dir) = paths::config_dir() {
         let _ = fs::remove_file(settings_file(&dir));
+        let _ = fs::remove_file(mcp_file(&dir));
     }
+}
+
+const MCP_PREFIX: &str = "mcp-";
+/// Gibt alle Werkzeuge des eigenen MCP-Servers frei: Eine vom Server gestartete Session läuft oft
+/// unbeaufsichtigt und muss trotzdem melden können. Die Werkzeuge bleiben auf die Arbeitsordner der
+/// beteiligten Sessions beschränkt.
+const MCP_PERMISSION: &str = "mcp__claude-tui";
+/// Obergrenze je Werkzeugaufruf in Millisekunden: `wait_message` darf bis zu einer Stunde warten.
+const MCP_TOOL_TIMEOUT_MS: u64 = 3_700_000;
+
+/// `mcp-<PID>.json`: enthält wie die Hook-Einstellungen die Adresse des eigenen Servers.
+fn mcp_file(dir: &Path) -> PathBuf {
+    dir.join(format!(
+        "{MCP_PREFIX}{}{SETTINGS_SUFFIX}",
+        std::process::id()
+    ))
+}
+
+static MCP_WRITTEN: AtomicBool = AtomicBool::new(false);
+
+/// Liefert den Pfad der MCP-Konfiguration für `--mcp-config`: der Server `claude-tui` (`claude-tui
+/// mcp`) mit der Adresse der lokalen Schnittstelle. `None` ohne Hook-Server (dann gibt es keine
+/// Schnittstelle).
+pub fn write_mcp_config() -> Result<PathBuf> {
+    let dir = paths::config_dir().context("no config directory (APPDATA/HOME) found")?;
+    let api = api_url().context("no local server for the MCP tools")?;
+    let file = mcp_file(&dir);
+    ensure_settings(&file, &MCP_WRITTEN, || {
+        let exe = std::env::current_exe().context("own executable not found")?;
+        let config = json!({
+            "mcpServers": {
+                "claude-tui": {
+                    "type": "stdio",
+                    "command": exe.to_string_lossy(),
+                    "args": ["mcp"],
+                    "env": { crate::mcp::API_ENV: api },
+                    "timeout": MCP_TOOL_TIMEOUT_MS,
+                }
+            }
+        });
+        Ok(serde_json::to_string_pretty(&config)?)
+    })?;
+    Ok(file)
 }
 
 /// Hook-Einstellungen abgebrochener Läufe (lange nicht geändert) und die gemeinsame `hooks.json`
 /// älterer Versionen.
 fn is_stale_settings(name: &str) -> bool {
     name == LEGACY_SETTINGS_FILE
-        || (name.starts_with(SETTINGS_PREFIX)
+        || ((name.starts_with(SETTINGS_PREFIX) || name.starts_with(MCP_PREFIX))
             && (name.ends_with(SETTINGS_SUFFIX) || name.ends_with(".tmp")))
 }
 

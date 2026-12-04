@@ -69,6 +69,10 @@ pub enum Action {
     RecentlyClosed,
     /// Zuletzt geschlossenes Fenster wieder öffnen: Index in [Purpose::Reopen].
     Reopen(usize),
+    /// Dialog „Remote“: Rolle, Port bzw. Server, gekoppelte Rechner.
+    Remote,
+    /// Kopplung des Clients in [Purpose::Pair] annehmen (`true`) bzw. ablehnen.
+    Pair(bool),
 }
 
 /// Eintrag der gemeinsamen Tabelle für Menü und Hilfe: Taste, Grundbeschriftung im Menü und
@@ -207,6 +211,11 @@ pub const UPDATE: Entry = entry(
     "Update",
     "Install a newer release (only when one is available)",
 );
+pub const REMOTE: Entry = entry(
+    'l',
+    "Remote …",
+    "Connect machines: this one as server (port) or as client of a server; sessions started from then on get tools to start sessions on clients, send messages and copy files",
+);
 pub const HELP: Entry = entry('h', "Help", "Show this help");
 pub const QUIT: Entry = entry(
     'q',
@@ -215,7 +224,7 @@ pub const QUIT: Entry = entry(
 );
 
 /// Alle Punkte des Befehlsmenüs in Menüreihenfolge.
-pub const ENTRIES: [&Entry; 23] = [
+pub const ENTRIES: [&Entry; 24] = [
     &NEW_SESSION,
     &CLOSE_WINDOW,
     &RECENTLY_CLOSED,
@@ -237,6 +246,7 @@ pub const ENTRIES: [&Entry; 23] = [
     &ACTIVE_ONLY,
     &TOGGLE_ZOOM,
     &UPDATE,
+    &REMOTE,
     &HELP,
     &QUIT,
 ];
@@ -266,6 +276,8 @@ pub enum Purpose {
     OpenElsewhere(String, Option<Spot>),
     /// Claude-IDs der zuletzt geschlossenen Fenster, wie sie die Auswahl zeigt.
     Reopen(Vec<String>),
+    /// Schlüssel eines Clients, der gekoppelt werden möchte.
+    Pair(String),
 }
 
 #[derive(Debug)]
@@ -435,6 +447,7 @@ impl Menu {
             let label = format!("Update to v{version}");
             add(&UPDATE, &label, Action::Update);
         }
+        add(&REMOTE, REMOTE.label, Action::Remote);
         add(&HELP, HELP.label, Action::Help);
         add(&QUIT, QUIT.label, Action::Quit);
 
@@ -475,6 +488,29 @@ impl Menu {
             items,
             selected: 0,
             purpose: Some(purpose),
+        }
+    }
+
+    /// Rückfrage, ob ein Client gekoppelt werden soll. Enter wählt „No“: Annehmen soll erst nach
+    /// dem Vergleich des Codes geschehen.
+    pub fn confirm_pair(name: &str, code: &str, peer: String) -> Self {
+        let item = |c, label: String, action| Item {
+            hotkey: c,
+            label,
+            action,
+        };
+        Self {
+            title: format!("Pair {}?", shorten(name, 24)),
+            items: vec![
+                item(
+                    'y',
+                    format!("Yes – code {code} matches the client"),
+                    Action::Pair(true),
+                ),
+                item('n', "No".to_string(), Action::Pair(false)),
+            ],
+            selected: 1,
+            purpose: Some(Purpose::Pair(peer)),
         }
     }
 

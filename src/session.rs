@@ -211,6 +211,22 @@ impl Session {
         self.screen().screen().application_cursor()
     }
 
+    /// `CLAUDE_TUI_SESSION` des Prozesses (Claude-ID beim Start).
+    pub fn hook_id(&self) -> &str {
+        &self.hook_id
+    }
+
+    /// Bereit laut Hook-Meldung (nicht nur geschätzt) und seit `quiet` keine Eingabe: Dann darf
+    /// claude-tui selbst einen Prompt eingeben, ohne dem Nutzer ins Wort zu fallen.
+    pub fn ready_for_input(&self, quiet: Duration) -> bool {
+        self.status == Status::Idle
+            && self.hook.is_some_and(|h| h.status == Status::Idle)
+            && self
+                .last_input
+                .elapsed()
+                .map_or(true, |since| since >= quiet)
+    }
+
     /// Sessionwechsel im Prozess, den die Hooks gemeldet haben (einmal abholbar).
     pub fn take_switch(&self) -> Option<hooks::Switch> {
         hooks::take_switch(&self.hook_id)

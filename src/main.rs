@@ -14,6 +14,7 @@ mod install;
 mod keys;
 mod layout;
 mod list;
+mod mcp;
 mod menu;
 mod mouse;
 mod noteedit;
@@ -21,6 +22,8 @@ mod notelist;
 mod notepad;
 mod paths;
 mod recent;
+mod remote;
+mod remotepick;
 mod selection;
 mod session;
 mod state;
@@ -82,6 +85,10 @@ fn main() -> Result<()> {
         Some("update") => return update::run_cli(),
         Some("hook") => {
             hooks::run_cli(std::env::args().nth(2).as_deref());
+            return Ok(());
+        }
+        Some("mcp") => {
+            mcp::run();
             return Ok(());
         }
         _ => {}

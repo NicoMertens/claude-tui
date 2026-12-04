@@ -301,6 +301,7 @@ vom Fokus ab:
 | `s` | Sessionliste aus- bzw. einblenden | Sessionliste aus- bzw. einblenden |
 | `i` | [nur aktive Sessions](#aufbau) zeigen („Show active sessions only“) bzw. wieder alle („Show all sessions“) | wie links |
 | `z` | — | ab 2 Fenstern: Fenster zoomen; gezoomt: Zoom aufheben |
+| `l` | [andere Rechner](#andere-rechner-remote): Rolle (aus, Server, Client), Port bzw. Server, gekoppelte Rechner | wie links |
 | `h` | [Hilfe](#hilfe) anzeigen | Hilfe anzeigen |
 | `q` | claude-tui beenden (alle Sessions enden; laufen noch welche, fragt es nach, Enter = Nein) | claude-tui beenden |
 
@@ -528,6 +529,53 @@ Notizübersicht:
 Ein Klick wählt eine Session, ein Doppelklick wirkt wie `Enter`, das Mausrad scrollt. Bearbeitet
 werden Notizen weiter mit `Ctrl+A t` an der Session; die Übersicht folgt sofort. Eingefügter Text
 wirkt hier nicht.
+
+### Andere Rechner (Remote)
+
+Eine Session kann Arbeit an einen anderen Rechner abgeben, etwa eine lange Testkette: Dort startet
+claude-tui eine neue Session mit einem Auftrag, beide Sessions schicken sich Nachrichten und
+kopieren einzelne Dateien. Ein Rechner ist der **Server** und öffnet einen Port; ein oder mehrere
+**Clients** verbinden sich zu ihm. Aufträge vergibt nur der Server, die Clients führen aus.
+
+**Einrichten** (`Ctrl+A l`): `←`/`→` wählt die Rolle, `↓` führt zu Port (Server) bzw. Rechner und
+Port (Client, Vorgabe 7420), `Enter` übernimmt. Der Server braucht eine Freigabe des Ports in
+seiner Firewall. Beim ersten Verbinden eines Clients fragt der Server „Pair …?“ mit einem
+sechsstelligen Code, den der Client unten in seiner Sessionliste zeigt — stimmen beide überein,
+mit `y` bestätigen. Danach kennen sich beide dauerhaft; im selben Dialog lässt sich eine Kopplung
+wieder entfernen (Zeile wählen, `Entf`). Die Verbindung ist mit dem Noise-Protokoll verschlüsselt
+und an die Schlüssel beider Rechner gebunden; ändert sich der Schlüssel des Servers, verbindet
+sich der Client nicht mehr, bis die Kopplung entfernt ist. Bricht die Verbindung ab, verbindet
+der Client sich selbst neu; Nachrichten gehen dabei nicht verloren.
+
+Unten in der Sessionliste steht der Zustand (`⇄ server on port 7420`, `⇄ connected to …`), beim
+Server darunter die Clients mit ● (verbunden) bzw. ○. In der Liste trägt eine Session mit
+ungelesenen Nachrichten ` ✉`, auf dem Client eine vom Server gestartete ` ⇆`.
+
+**Werkzeuge für Claude:** Jede von claude-tui gestartete Session bekommt den MCP-Server
+`claude-tui` (freigegeben, ohne Rückfrage). Auf dem Server:
+
+| Werkzeug | Wirkung |
+|---|---|
+| `nodes` | Clients mit ihren Sessions |
+| `session_start` | Session auf einem Client starten: Rechner, Verzeichnis dort, Auftrag als Prompt |
+| `send` | Nachricht an eine Session auf einem Client (`<Rechner>/<Session-ID>`) |
+| `inbox` / `wait_message` | eingegangene Nachrichten abholen bzw. auf eine warten |
+| `session_status` / `session_stop` | Zustand einer Remote-Session abfragen bzw. sie beenden |
+| `file_put` / `file_get` | eine Datei an die Remote-Session schicken bzw. von ihr holen |
+
+Eine vom Server gestartete Session hat `send`, `inbox`, `wait_message`, `file_put` und `file_get`
+mit dem Ziel `origin`, der auftraggebenden Session. Nachrichten tippt claude-tui von selbst als
+Prompt ein (`[claude-tui message from …]`), sobald die Empfängerin fertig ist und 3 s lang nichts
+getippt wurde — eine Session kann also ihren Zug beenden, statt zu warten. Pfade der Gegenseite
+gelten relativ zum Arbeitsordner ihrer Session und dürfen ihn nicht verlassen; Dateien bis 1 GiB,
+geprüft per SHA-256.
+
+**Grenzen:** Wie der Code auf den Client kommt, entscheidet die auftraggebende Session (Auftrag,
+Dateien, Repository) — claude-tui überträgt nur einzelne Dateien. Auf dem Client braucht Claude
+Code eine eigene Anmeldung, und das Verzeichnis muss dort schon vertraut sein (Claude fragt sonst
+beim Start danach, und die Session wartet). Ein Client nimmt höchstens 4 Sessions des Servers an;
+`remote.json` im Konfigurationsordner kann das (`max_sessions`) und die erlaubten Verzeichnisse
+(`allowed_roots`) ändern.
 
 ## Maus
 

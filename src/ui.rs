@@ -22,6 +22,7 @@ use crate::{
     menu::Menu,
     noteedit::{Kind as EditorKind, NoteEditor},
     notelist,
+    remotepick::{RemotePicker, Row as RemoteRow},
     session::Status,
     tags,
     term_view::TermView,
@@ -252,6 +253,7 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
     if let Some(search) = &app.search {
         bottom_lines.push(search_line(app, search, width));
     }
+    bottom_lines.extend(remote_lines(app, width));
     if let Some(notice) = &app.notice {
         bottom_lines.push(Line::from(Span::styled(
             head(notice, width),
@@ -269,6 +271,47 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
 
     draw_session_list(f, app, list_area);
     f.render_widget(Paragraph::new(bottom_lines), bottom);
+}
+
+/// Höchstens so viele Rechner zeigt die Sessionliste unten an.
+const REMOTE_NODES_SHOWN: usize = 4;
+
+/// Verbindung zu anderen Rechnern unten in der Sessionliste: Rolle und Zustand, beim Server
+/// darunter die gekoppelten Rechner.
+fn remote_lines(app: &App, width: usize) -> Vec<Line<'static>> {
+    let Some(summary) = app.remote.summary() else {
+        return Vec::new();
+    };
+    let mut lines = vec![Line::from(vec![
+        Span::styled("⇄ ", Style::default().fg(theme::ACCENT)),
+        Span::styled(
+            head(&summary, width.saturating_sub(2)),
+            Style::default().fg(theme::MUTED),
+        ),
+    ])];
+    let nodes = app.remote_nodes();
+    for (name, online, sessions) in nodes.iter().take(REMOTE_NODES_SHOWN) {
+        let (dot, color, state) = if *online {
+            ("●", theme::TODO, format!("{sessions} sessions"))
+        } else {
+            ("○", theme::MUTED, "offline".to_string())
+        };
+        let text = format!("{name} · {state}");
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {dot} "), Style::default().fg(color)),
+            Span::styled(
+                head(&text, width.saturating_sub(4)),
+                Style::default().fg(theme::MUTED),
+            ),
+        ]));
+    }
+    if nodes.len() > REMOTE_NODES_SHOWN {
+        lines.push(muted(&format!(
+            "  … {} more",
+            nodes.len() - REMOTE_NODES_SHOWN
+        )));
+    }
+    lines
 }
 
 /// Sessions in der (ggf. gefilterten) Liste.
@@ -590,6 +633,17 @@ fn entry_line(app: &App, entry: &Entry, selected: bool, width: usize) -> Line<'s
         Some(_) => format!(" {}", theme::NOTE_ICON),
         None => String::new(),
     };
+    // Ungelesene Nachrichten anderer Rechner, vom Server gestartete Session (auf dem Client).
+    let unread = entry.running.map_or(0, |id| app.unread_of(id));
+    let badges = format!(
+        "{}{}",
+        if unread > 0 { " ✉" } else { "" },
+        if app.is_remote_started(&entry.claude_id) {
+            " ⇆"
+        } else {
+            ""
+        }
+    );
     let important = app.is_important(&entry.claude_id);
     let important_mark = important_mark(important);
     // Symbol + Leerzeichen, Häkchen, Wichtig ohne Farben, Notiz, Fensterspalte, Leerzeichen + Zeit
@@ -598,6 +652,7 @@ fn entry_line(app: &App, entry: &Entry, selected: bool, width: usize) -> Line<'s
         + mark.chars().count()
         + important_mark.chars().count()
         + note.chars().count()
+        + badges.chars().count()
         + tag.chars().count()
         + 4
         + 6;
@@ -624,6 +679,7 @@ fn entry_line(app: &App, entry: &Entry, selected: bool, width: usize) -> Line<'s
         Span::styled(mark, Style::default().fg(theme::MENU)),
         Span::styled(format!("{important_mark}{title}{padding}"), name_style),
         Span::styled(note, Style::default().fg(theme::NOTE)),
+        Span::styled(badges, Style::default().fg(theme::MENU)),
         Span::styled(tag, tag_style()),
         Span::styled(window, Style::default().fg(window_color)),
         Span::styled(format!(" {time:>5}"), Style::default().fg(theme::MUTED)),
@@ -742,29 +798,37 @@ fn draw_overlay(f: &mut Frame, app: &App) {
         &app.note_editor,
         &app.menu,
     );
-    let (title, rows, content_width) = match overlays {
-        (Some(picker), ..) => (
-            "Directory".to_string(),
-            dir_picker_rows(picker),
-            dir_picker_width(picker),
+    let remote = app.remote_picker.as_ref();
+    let (title, rows, content_width) = match (remote, overlays) {
+        (Some(picker), _) => (
+            "Remote".to_string(),
+            remote_picker_lines(picker, 0).len(),
+            remote_picker_width(picker),
         ),
-        (None, Some(picker), ..) => (
-            picker.title.clone(),
-            group_picker_lines(picker, 0).len(),
-            group_picker_width(picker),
-        ),
-        (None, None, Some(editor), _) => (
-            editor.title.clone(),
-            note_editor_rows(editor),
-            note_editor_width(editor),
-        ),
-        (None, None, None, Some(menu)) => {
-            (menu.title.clone(), menu.items.len() + 1, menu_width(menu))
-        }
-        (None, None, None, None) => {
-            app.overlay.set(None);
-            return;
-        }
+        (None, overlays) => match overlays {
+            (Some(picker), ..) => (
+                "Directory".to_string(),
+                dir_picker_rows(picker),
+                dir_picker_width(picker),
+            ),
+            (None, Some(picker), ..) => (
+                picker.title.clone(),
+                group_picker_lines(picker, 0).len(),
+                group_picker_width(picker),
+            ),
+            (None, None, Some(editor), _) => (
+                editor.title.clone(),
+                note_editor_rows(editor),
+                note_editor_width(editor),
+            ),
+            (None, None, None, Some(menu)) => {
+                (menu.title.clone(), menu.items.len() + 1, menu_width(menu))
+            }
+            (None, None, None, None) => {
+                app.overlay.set(None);
+                return;
+            }
+        },
     };
     let screen = f.area();
     let [sidebar, windows] = split(screen, app.list_hidden);
@@ -785,12 +849,15 @@ fn draw_overlay(f: &mut Frame, app: &App) {
         u16::try_from(height).unwrap_or(u16::MAX),
     );
     let inner_width = area.width.saturating_sub(2) as usize;
-    let lines = match overlays {
-        (Some(picker), ..) => dir_picker_lines(picker, inner_width),
-        (None, Some(picker), ..) => group_picker_lines(picker, inner_width),
-        (None, None, Some(editor), _) => note_editor_lines(editor, inner_width),
-        (None, None, None, Some(menu)) => menu_lines(menu, inner_width),
-        (None, None, None, None) => Vec::new(),
+    let lines = match (remote, overlays) {
+        (Some(picker), _) => remote_picker_lines(picker, inner_width),
+        (None, overlays) => match overlays {
+            (Some(picker), ..) => dir_picker_lines(picker, inner_width),
+            (None, Some(picker), ..) => group_picker_lines(picker, inner_width),
+            (None, None, Some(editor), _) => note_editor_lines(editor, inner_width),
+            (None, None, None, Some(menu)) => menu_lines(menu, inner_width),
+            (None, None, None, None) => Vec::new(),
+        },
     };
     f.render_widget(Clear, area);
     draw_panel(f, &title, lines, area);
@@ -910,6 +977,70 @@ fn dir_picker_width(picker: &DirPicker) -> usize {
         .max()
         .unwrap_or(0)
         .max(DIR_PICKER_MIN_WIDTH)
+}
+
+const REMOTE_PICKER_HINT: &str = " Enter save · ↑↓ move · ←→ role · Esc";
+const REMOTE_PICKER_MIN_WIDTH: usize = 44;
+
+fn remote_picker_lines(picker: &RemotePicker, width: usize) -> Vec<Line<'static>> {
+    let mode = match picker.mode {
+        crate::remote::Mode::Off => "Off",
+        crate::remote::Mode::Server => "Server – other machines connect here",
+        crate::remote::Mode::Client => "Client – connects to a server",
+    };
+    let field = |row: RemoteRow, label: &str, value: String, editable: bool| {
+        let selected = picker.row == row;
+        let cursor = if selected && editable { "█" } else { "" };
+        let text = format!(" {label:<6}{value}{cursor}");
+        selectable(text, selected, width)
+    };
+    let mut lines = vec![field(RemoteRow::Mode, "Role", format!("◂ {mode} ▸"), false)];
+    for row in picker.rows() {
+        match row {
+            RemoteRow::Host => lines.push(field(row, "Server", picker.host.clone(), true)),
+            RemoteRow::Port => lines.push(field(row, "Port", picker.port.clone(), true)),
+            RemoteRow::Mode | RemoteRow::Peer(_) => {}
+        }
+    }
+    lines.push(muted(&format!(" This machine: {}", picker.own_name)));
+    if !picker.peers.is_empty() {
+        lines.push(section_title("paired machines · Del removes"));
+        for (i, peer) in picker.peers.iter().enumerate() {
+            let gone = picker.forget.contains(&peer.key);
+            let text = if gone {
+                format!(" {} – will be removed", peer.name)
+            } else {
+                format!(" {}", peer.name)
+            };
+            lines.push(selectable(
+                head(&text, width),
+                picker.row == RemoteRow::Peer(i),
+                width,
+            ));
+        }
+    }
+    lines.push(match picker.error {
+        Some(error) => Line::from(Span::styled(
+            format!(" {error}"),
+            Style::default().fg(theme::WAITING),
+        )),
+        None => muted(REMOTE_PICKER_HINT),
+    });
+    lines
+}
+
+fn remote_picker_width(picker: &RemotePicker) -> usize {
+    let peers = picker.peers.iter().map(|p| p.name.chars().count() + 20);
+    let fields = [
+        picker.host.chars().count() + 9,
+        picker.own_name.chars().count() + 15,
+        REMOTE_PICKER_HINT.chars().count(),
+    ];
+    peers
+        .chain(fields)
+        .max()
+        .unwrap_or(0)
+        .max(REMOTE_PICKER_MIN_WIDTH)
 }
 
 const GROUP_PICKER_HINT: &str = " Enter · ↑↓ pick · Esc";

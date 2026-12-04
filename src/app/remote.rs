@@ -1,0 +1,1530 @@
+//! Verbindung zu anderen Rechnern in der App: Rolle starten, Ereignisse der Netzwerk-Threads
+//! verarbeiten, Werkzeugaufrufe des MCP-Servers beantworten, Nachrichten zustellen, Sessions im
+//! Auftrag des Servers starten und Dateien übertragen. Netzwerk und Protokoll stehen in
+//! `crate::remote`.
+//!
+//! **Adressen:** Eine Session meldet sich bei der lokalen Schnittstelle mit `CLAUDE_TUI_SESSION`
+//! (Claude-ID beim Start). Auf dem Server heißt eine Session eines Clients `<Rechner>/<Claude-ID>`;
+//! eine vom Server gestartete Session kennt ihre auftraggebende Session als `origin`.
+//!
+//! **Zustellung:** Eingehende Nachrichten warten je Session in `inbox`. Wartet die Session gerade per
+//! `wait_message`, bekommt sie die Nachricht dort; sonst gibt claude-tui sie als Prompt ein, sobald
+//! die Session laut Hook bereit ist und der Nutzer eine Weile nichts getippt hat — erst den Text
+//! (als Einfügen), einen Moment später Enter.
+
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        mpsc::{self, Receiver, Sender},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::{App, Launch};
+use crate::{
+    menu::Menu,
+    paths,
+    remote::{
+        api::{self, Call},
+        config::{Identity, Peers},
+        files::{self, Incoming},
+        link::{ClientState, Event, Link},
+        proto::{Body, RemoteSession},
+        Mode, Settings,
+    },
+    remotepick::{Choice, RemotePicker},
+    session::Status,
+    windows::{SessionId, MAX_WINDOWS},
+};
+
+const STATE_FILE: &str = "remote-state.json";
+/// So lange nach der letzten Eingabe des Nutzers gibt claude-tui nichts in eine Session ein.
+const QUIET: Duration = Duration::from_secs(3);
+/// Abstand zwischen eingefügtem Text und Enter.
+const ENTER_DELAY: Duration = Duration::from_millis(400);
+/// Der Client meldet seine Sessions bei Änderungen, spätestens so oft.
+const SESSIONS_INTERVAL: Duration = Duration::from_secs(30);
+/// Höchstens so lange wartet ein Aufruf von `wait_message` in claude-tui.
+const WAIT_MAX: u64 = 25;
+/// Unbeantwortete Aufträge (Start, Datei) verfallen danach.
+const PENDING_MAX: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// Ergebnis eines Datei-Threads: Auftragsnummer und Antwort.
+type Finished = (u64, Value);
+
+/// Ein Rechner, wie der Server ihn kennt.
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub name: String,
+    pub online: bool,
+    pub sessions: Vec<RemoteSession>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Message {
+    from: String,
+    text: String,
+}
+
+/// Auftraggebende Session einer vom Server gestarteten Session (auf dem Client).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Origin {
+    peer: String,
+    /// `CLAUDE_TUI_SESSION` der Session auf dem Server.
+    session: String,
+    title: String,
+}
+
+/// Was über einen Neustart hinweg erhalten bleibt.
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    inbox: BTreeMap<String, VecDeque<Message>>,
+    origins: BTreeMap<String, Origin>,
+}
+
+/// Offener Auftrag dieses Rechners, auf dessen Ergebnis eine Session wartet (`poll`).
+enum Op {
+    Start { peer: String },
+    Put { peer: String },
+    Get { peer: String },
+}
+
+impl Op {
+    fn peer(&self) -> &str {
+        match self {
+            Op::Start { peer } | Op::Put { peer } | Op::Get { peer } => peer,
+        }
+    }
+}
+
+/// Eingehende Datei: Ziel, und sobald `FileOpen` kam, die offene Teil-Datei.
+struct Transfer {
+    target: PathBuf,
+    overwrite: bool,
+    file: Option<Incoming>,
+}
+
+struct Waiter {
+    session: String,
+    reply: Sender<Value>,
+    until: Instant,
+}
+
+pub struct RemoteState {
+    pub settings: Settings,
+    link: Option<Arc<Link>>,
+    calls: Receiver<Call>,
+    /// Client: Zustand der Verbindung zum Server.
+    pub client_state: Option<ClientState>,
+    /// Server: bekannte Clients je Schlüssel.
+    pub nodes: BTreeMap<String, Node>,
+    /// Server: Clients, die auf die Bestätigung der Kopplung warten (Schlüssel, Name, Code).
+    pairing: VecDeque<(String, String, String)>,
+    inbox: BTreeMap<String, VecDeque<Message>>,
+    origins: BTreeMap<String, Origin>,
+    waiters: Vec<Waiter>,
+    next_req: u64,
+    pending: HashMap<u64, (Op, Instant)>,
+    /// Ergebnisse offener Aufträge, bis `poll` sie abholt.
+    results: HashMap<u64, Value>,
+    /// Ergebnisse der Datei-Threads (Lesefehler beim Senden).
+    finished: (Sender<Finished>, Receiver<Finished>),
+    /// Dateien, die die Gegenseite hierher schreibt: (Gegenstelle, ihre Nummer).
+    put_targets: HashMap<(String, u64), Transfer>,
+    /// Dateien, die dieser Rechner angefordert hat: eigene Nummer.
+    get_transfers: HashMap<u64, Transfer>,
+    /// Sessions, denen nach dem eingefügten Text noch das Enter fehlt.
+    enter_due: Vec<(SessionId, Instant)>,
+    last_sessions: Option<(Vec<RemoteSession>, Instant)>,
+    /// Fehler beim Starten der Rolle (Port belegt …).
+    pub error: Option<String>,
+}
+
+impl RemoteState {
+    pub fn new() -> Self {
+        let saved: Saved = paths::config_dir()
+            .and_then(|d| fs::read_to_string(d.join(STATE_FILE)).ok())
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        Self {
+            settings: Settings::load(),
+            link: None,
+            calls: api::register(),
+            client_state: None,
+            nodes: BTreeMap::new(),
+            pairing: VecDeque::new(),
+            inbox: saved.inbox,
+            origins: saved.origins,
+            waiters: Vec::new(),
+            next_req: 0,
+            pending: HashMap::new(),
+            results: HashMap::new(),
+            finished: mpsc::channel(),
+            put_targets: HashMap::new(),
+            get_transfers: HashMap::new(),
+            enter_due: Vec::new(),
+            last_sessions: None,
+            error: None,
+        }
+    }
+
+    fn save(&self) {
+        let Some(dir) = paths::config_dir() else {
+            return;
+        };
+        let saved = Saved {
+            inbox: self.inbox.clone(),
+            origins: self.origins.clone(),
+        };
+        if let Ok(text) = serde_json::to_string(&saved) {
+            let _ = paths::write_atomic(&dir.join(STATE_FILE), text);
+        }
+    }
+
+    /// Ungelesene Nachrichten einer Session (`keys`: Start-ID und aktuelle Claude-ID).
+    pub fn unread(&self, keys: [&str; 2]) -> usize {
+        keys.iter()
+            .filter_map(|k| self.inbox.get(*k))
+            .map(VecDeque::len)
+            .sum()
+    }
+
+    /// Hat der Server diese Session gestartet (nur auf dem Client)?
+    pub fn is_remote_started(&self, keys: [&str; 2]) -> bool {
+        keys.iter().any(|k| self.origins.contains_key(*k))
+    }
+
+    fn origin_of(&self, keys: [&str; 2]) -> Option<&Origin> {
+        keys.iter().find_map(|k| self.origins.get(*k))
+    }
+
+    fn next_req(&mut self) -> u64 {
+        self.next_req += 1;
+        self.next_req
+    }
+
+    /// Schlüssel des Servers (nur auf dem Client, solange verbunden).
+    fn server_peer(&self) -> Option<String> {
+        self.link
+            .as_ref()?
+            .connected()
+            .into_iter()
+            .next()
+            .map(|(k, _)| k)
+    }
+
+    fn node_by_name(&self, name: &str) -> Option<(String, &Node)> {
+        self.nodes
+            .iter()
+            .find(|(key, node)| node.name.eq_ignore_ascii_case(name) || *key == name)
+            .map(|(k, n)| (k.clone(), n))
+    }
+
+    /// Zeile für die Anzeige unten in der Sessionliste.
+    pub fn summary(&self) -> Option<String> {
+        match self.settings.mode {
+            Mode::Off => None,
+            Mode::Server => Some(match &self.error {
+                Some(error) => format!("server: {error}"),
+                None => format!("server on port {}", self.settings.port),
+            }),
+            Mode::Client => Some(match (&self.error, &self.client_state) {
+                (Some(error), _) => format!("client: {error}"),
+                (None, Some(ClientState::Connected { server })) => format!("connected to {server}"),
+                (None, Some(ClientState::Pending { code })) => {
+                    format!("confirm code {code} on {}", self.settings.host)
+                }
+                (None, Some(ClientState::Offline { error })) => {
+                    format!("{} offline – {error}", self.settings.host)
+                }
+                (None, Some(ClientState::Connecting) | None) => {
+                    format!("connecting to {} …", self.settings.host)
+                }
+            }),
+        }
+    }
+}
+
+fn status_name(status: Status) -> &'static str {
+    match status {
+        Status::Starting => "starting",
+        Status::Working => "working",
+        Status::Waiting => "waiting",
+        Status::Idle => "idle",
+        Status::Exited => "exited",
+    }
+}
+
+fn arg<'a>(args: &'a Value, name: &str) -> &'a str {
+    args.get(name).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+        },
+    })
+}
+
+/// Werkzeuge der Session: auf dem Server alle, auf dem Client nur für vom Server gestartete
+/// Sessions die Rückrichtung zur auftraggebenden Session.
+fn tools(mode: Mode, has_origin: bool) -> Value {
+    let text = json!({ "type": "string" });
+    let wait = tool(
+        "wait_message",
+        "Block until a message for this session arrives and return it (default 600 s, at most \
+         3600 s). Without waiting, messages are typed into this session as a prompt once it is idle.",
+        json!({ "timeout_seconds": { "type": "integer" } }),
+        &[],
+    );
+    let inbox = tool(
+        "inbox",
+        "Return and clear the messages for this session that have not been delivered yet.",
+        json!({}),
+        &[],
+    );
+    match mode {
+        Mode::Off => json!([]),
+        Mode::Server => json!([
+            tool(
+                "nodes",
+                "List the client machines connected to this claude-tui and the sessions running there.",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "session_start",
+                "Start a new Claude Code session on a client machine in directory cwd (a path on \
+                 that machine). The prompt is all the session gets: include what to do, where, and \
+                 what to report. Returns the target id <node>/<session-id>.",
+                json!({ "node": text, "cwd": text, "prompt": text }),
+                &["node", "cwd", "prompt"],
+            ),
+            tool(
+                "send",
+                "Send a message to a session on a client machine (target <node>/<session-id>). It \
+                 is queued while the machine is offline.",
+                json!({ "target": text, "text": text }),
+                &["target", "text"],
+            ),
+            inbox,
+            wait,
+            tool(
+                "session_status",
+                "Show the state of a session on a client machine.",
+                json!({ "target": text }),
+                &["target"],
+            ),
+            tool(
+                "session_stop",
+                "End a session on a client machine (its process; the session stays saved there).",
+                json!({ "target": text }),
+                &["target"],
+            ),
+            tool(
+                "file_put",
+                "Copy a file from this machine (local_path, absolute or relative to this session's \
+                 directory) to the target session's machine (remote_path, relative to its \
+                 directory).",
+                json!({
+                    "target": text, "local_path": text, "remote_path": text,
+                    "overwrite": { "type": "boolean" },
+                }),
+                &["target", "local_path", "remote_path"],
+            ),
+            tool(
+                "file_get",
+                "Copy a file from the target session's machine (remote_path, relative to its \
+                 directory) to this machine (local_path, absolute or relative to this session's \
+                 directory).",
+                json!({
+                    "target": text, "remote_path": text, "local_path": text,
+                    "overwrite": { "type": "boolean" },
+                }),
+                &["target", "remote_path", "local_path"],
+            ),
+        ]),
+        Mode::Client if has_origin => json!([
+            tool(
+                "send",
+                "Send a message to the session that started this one (target \"origin\", the \
+                 default). Use it for progress and results.",
+                json!({ "text": text, "target": text }),
+                &["text"],
+            ),
+            inbox,
+            wait,
+            tool(
+                "file_put",
+                "Copy a file from this machine (local_path, absolute or relative to this session's \
+                 directory) to the origin session's machine (remote_path, relative to its directory).",
+                json!({
+                    "local_path": text, "remote_path": text, "overwrite": { "type": "boolean" },
+                }),
+                &["local_path", "remote_path"],
+            ),
+            tool(
+                "file_get",
+                "Copy a file from the origin session's machine (remote_path, relative to its \
+                 directory) to this machine (local_path, absolute or relative to this session's \
+                 directory).",
+                json!({
+                    "remote_path": text, "local_path": text, "overwrite": { "type": "boolean" },
+                }),
+                &["remote_path", "local_path"],
+            ),
+        ]),
+        Mode::Client => json!([]),
+    }
+}
+
+impl App {
+    /// Startet die gespeicherte Rolle (beim Programmstart und nach dem Dialog).
+    pub(super) fn start_remote(&mut self) {
+        let remote = &mut self.remote;
+        remote.link = None;
+        remote.error = None;
+        remote.client_state = None;
+        remote.nodes.clear();
+        let settings = remote.settings.clone();
+        if settings.mode == Mode::Off {
+            return;
+        }
+        let Some(dir) = paths::config_dir() else {
+            remote.error = Some("no config directory".to_string());
+            return;
+        };
+        let identity = match Identity::load_or_create_in(&dir) {
+            Ok(identity) => identity,
+            Err(e) => {
+                remote.error = Some(format!("{e:#}"));
+                return;
+            }
+        };
+        let name = settings.display_name();
+        let link = match settings.mode {
+            Mode::Server => Link::server(settings.port, identity, name, Some(dir)),
+            Mode::Client => Link::client(
+                settings.host.clone(),
+                settings.port,
+                identity,
+                name,
+                Some(dir),
+            ),
+            Mode::Off => return,
+        };
+        match link {
+            Ok(link) => {
+                if settings.mode == Mode::Server {
+                    for peer in link.peers().peers {
+                        remote.nodes.insert(
+                            peer.key,
+                            Node {
+                                name: peer.name,
+                                online: false,
+                                sessions: Vec::new(),
+                            },
+                        );
+                    }
+                }
+                remote.link = Some(Arc::new(link));
+            }
+            Err(e) => remote.error = Some(format!("{e:#}")),
+        }
+    }
+
+    /// `--mcp-config` für eine neue Session, solange eine Rolle aktiv ist.
+    pub(super) fn remote_args(&self) -> Vec<String> {
+        if self.remote.settings.mode == Mode::Off {
+            return Vec::new();
+        }
+        match crate::hooks::write_mcp_config() {
+            Ok(file) => vec![
+                "--mcp-config".to_string(),
+                file.to_string_lossy().into_owned(),
+            ],
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Hintergrundarbeit je Durchlauf; `true`, wenn sich Sichtbares geändert hat.
+    pub(super) fn remote_tick(&mut self) -> bool {
+        let mut changed = false;
+        let events = self
+            .remote
+            .link
+            .as_ref()
+            .map(|l| l.poll())
+            .unwrap_or_default();
+        for event in events {
+            changed = true;
+            self.on_link_event(event);
+        }
+        while let Ok((req, result)) = self.remote.finished.1.try_recv() {
+            self.finish_op(req, result);
+        }
+        let calls: Vec<Call> = self.remote.calls.try_iter().collect();
+        for call in calls {
+            self.on_call(call);
+        }
+        let now = Instant::now();
+        let expired: Vec<Waiter> = {
+            let (gone, keep) = std::mem::take(&mut self.remote.waiters)
+                .into_iter()
+                .partition(|w| w.until <= now);
+            self.remote.waiters = keep;
+            gone
+        };
+        for waiter in expired {
+            let _ = waiter.reply.send(json!({ "empty": true }));
+        }
+        self.remote
+            .pending
+            .retain(|_, (_, since)| since.elapsed() < PENDING_MAX);
+        changed |= self.deliver_inbox();
+        self.report_sessions();
+        if self.menu.is_none() && self.remote_picker.is_none() {
+            if let Some((peer, name, code)) = self.remote.pairing.pop_front() {
+                self.menu = Some(Menu::confirm_pair(&name, &code, peer));
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn on_link_event(&mut self, event: Event) {
+        match event {
+            Event::Connected { peer, name } => {
+                if self.remote.settings.mode == Mode::Server {
+                    let node = self.remote.nodes.entry(peer).or_insert(Node {
+                        name: name.clone(),
+                        online: true,
+                        sessions: Vec::new(),
+                    });
+                    node.name = name.clone();
+                    node.online = true;
+                    self.flash_notice(format!("{name} connected"));
+                } else {
+                    // Neue Verbindung: dem Server gleich den Stand melden.
+                    self.remote.last_sessions = None;
+                }
+            }
+            Event::Disconnected { peer } => {
+                if let Some(node) = self.remote.nodes.get_mut(&peer) {
+                    node.online = false;
+                    let name = node.name.clone();
+                    self.flash_notice(format!("{name} disconnected"));
+                }
+                self.fail_transfers(&peer);
+            }
+            Event::PairRequest { peer, name, code } => {
+                self.remote.pairing.push_back((peer, name, code));
+            }
+            Event::Client(state) => {
+                if let ClientState::Connected { server } = &state {
+                    self.flash_notice(format!("connected to {server}"));
+                }
+                self.remote.client_state = Some(state);
+            }
+            Event::Received { peer, body } => self.on_body(peer, body),
+        }
+    }
+
+    /// Server: Kopplung bestätigen bzw. ablehnen (aus der Rückfrage).
+    pub(super) fn decide_pairing(&mut self, peer: &str, accept: bool) {
+        if let Some(link) = &self.remote.link {
+            link.decide(peer, accept);
+        }
+    }
+
+    pub(super) fn open_remote_picker(&mut self) {
+        let settings = &self.remote.settings;
+        let peers = match &self.remote.link {
+            Some(link) => link.peers(),
+            None => paths::config_dir()
+                .map(|d| Peers::load_from(&d))
+                .unwrap_or_default(),
+        };
+        self.remote_picker = Some(RemotePicker::new(
+            settings.mode,
+            settings.port,
+            &settings.host,
+            peers.peers,
+            settings.display_name(),
+        ));
+    }
+
+    pub(super) fn apply_remote(&mut self, choice: Choice) {
+        for key in &choice.forget {
+            match &self.remote.link {
+                Some(link) => link.forget(key),
+                None => {
+                    if let Some(dir) = paths::config_dir() {
+                        let mut peers = Peers::load_from(&dir);
+                        if peers.remove(key) {
+                            let _ = peers.save_to(&dir);
+                        }
+                    }
+                }
+            }
+            self.remote.nodes.remove(key);
+        }
+        let settings = &mut self.remote.settings;
+        let restart = settings.mode != choice.mode
+            || (choice.mode != Mode::Off && settings.port != choice.port)
+            || (choice.mode == Mode::Client && settings.host != choice.host);
+        settings.mode = choice.mode;
+        if choice.port > 0 {
+            settings.port = choice.port;
+        }
+        if choice.mode == Mode::Client {
+            settings.host = choice.host;
+        }
+        if let Err(e) = settings.save() {
+            self.notice = Some(format!("{e:#}"));
+        }
+        if restart {
+            self.start_remote();
+            if let Some(error) = &self.remote.error {
+                self.notice = Some(error.clone());
+            } else if self.remote.settings.mode != Mode::Off {
+                // Laufende Sessions bekommen die Werkzeuge erst mit einem Neustart.
+                self.flash_notice(
+                    "remote on – sessions started from now on get the tools".to_string(),
+                );
+            }
+        }
+    }
+
+    /// Laufende Session zu einer Adresse (Start-ID oder aktuelle Claude-ID).
+    fn session_by_key(&self, key: &str) -> Option<SessionId> {
+        self.sessions
+            .iter()
+            .find(|s| s.hook_id() == key || s.claude_id == key)
+            .map(|s| s.id)
+    }
+
+    fn keys_of(&self, id: SessionId) -> Option<[String; 2]> {
+        self.session(id)
+            .map(|s| [s.hook_id().to_string(), s.claude_id.clone()])
+    }
+
+    /// Arbeitsordner einer Session (laufend oder gespeichert).
+    fn dir_of(&self, key: &str) -> Option<PathBuf> {
+        match self.session_by_key(key).and_then(|id| self.session(id)) {
+            Some(session) => Some(session.cwd.clone()),
+            None => self.store.get(key).map(|s| s.cwd),
+        }
+    }
+
+    fn send_reliable(&self, peer: &str, body: Body) {
+        if let Some(link) = &self.remote.link {
+            link.send_reliable(peer, body);
+        }
+    }
+
+    fn send_data(&self, peer: &str, body: Body) -> bool {
+        self.remote
+            .link
+            .as_ref()
+            .is_some_and(|link| link.send(peer, body))
+    }
+
+    // ── Eingehende Nachrichten der Gegenseite ─────────────────────────────────────────────────
+
+    fn on_body(&mut self, peer: String, body: Body) {
+        match body {
+            Body::Deliver { to, from, text } => {
+                let message = Message { from, text };
+                self.remote
+                    .inbox
+                    .entry(to.clone())
+                    .or_default()
+                    .push_back(message);
+                self.remote.save();
+                self.answer_waiters();
+            }
+            Body::Start {
+                req,
+                origin,
+                origin_title,
+                cwd,
+                prompt,
+            } => {
+                let (session, error) =
+                    match self.start_for(&peer, origin, origin_title, &cwd, prompt) {
+                        Ok(id) => (Some(id), None),
+                        Err(e) => (None, Some(format!("{e:#}"))),
+                    };
+                self.send_reliable(
+                    &peer,
+                    Body::Started {
+                        req,
+                        session,
+                        error,
+                    },
+                );
+            }
+            Body::Started {
+                req,
+                session,
+                error,
+            } => {
+                let name = self
+                    .remote
+                    .nodes
+                    .get(&peer)
+                    .map_or_else(|| "?".to_string(), |n| n.name.clone());
+                let result = match (session, error) {
+                    (Some(id), _) => api::ok(format!(
+                        "started {name}/{id}; it reports back with messages to this session"
+                    )),
+                    (None, error) => {
+                        api::error(&error.unwrap_or_else(|| "start failed".to_string()))
+                    }
+                };
+                self.finish_op(req, result);
+            }
+            Body::Stop { session } => {
+                let allowed = self
+                    .remote
+                    .origins
+                    .get(&session)
+                    .is_some_and(|o| o.peer == peer);
+                if let Some(id) = self.session_by_key(&session).filter(|_| allowed) {
+                    self.remove_process(id);
+                }
+            }
+            Body::Sessions { sessions } => {
+                if let Some(node) = self.remote.nodes.get_mut(&peer) {
+                    node.sessions = sessions;
+                }
+            }
+            Body::FilePut {
+                req,
+                session,
+                path,
+                overwrite,
+            } => match self.file_target(&peer, &session, &path) {
+                Ok(target) => {
+                    self.remote.put_targets.insert(
+                        (peer, req),
+                        Transfer {
+                            target,
+                            overwrite,
+                            file: None,
+                        },
+                    );
+                }
+                Err(e) => self.file_result(&peer, req, Err(format!("{e:#}"))),
+            },
+            Body::FileGet { req, session, path } => {
+                match self.file_target(&peer, &session, &path) {
+                    Ok(source) => self.stream_file(peer, req, true, source),
+                    Err(e) => self.file_result(&peer, req, Err(format!("{e:#}"))),
+                }
+            }
+            Body::FileOpen {
+                req,
+                reply,
+                size,
+                sha256,
+            } => {
+                let transfer = if reply {
+                    self.remote.get_transfers.get_mut(&req)
+                } else {
+                    self.remote.put_targets.get_mut(&(peer.clone(), req))
+                };
+                let Some(transfer) = transfer else {
+                    return;
+                };
+                match Incoming::create(transfer.target.clone(), transfer.overwrite, size, sha256) {
+                    Ok(file) => transfer.file = Some(file),
+                    Err(e) => self.transfer_failed(&peer, req, reply, format!("{e:#}")),
+                }
+            }
+            Body::FileChunk { req, reply, data } => {
+                let transfer = if reply {
+                    self.remote.get_transfers.get_mut(&req)
+                } else {
+                    self.remote.put_targets.get_mut(&(peer.clone(), req))
+                };
+                let Some(file) = transfer.and_then(|t| t.file.as_mut()) else {
+                    return;
+                };
+                let written = files::from_base64(&data)
+                    .ok_or_else(|| "damaged chunk".to_string())
+                    .and_then(|bytes| file.write(&bytes).map_err(|e| format!("{e:#}")));
+                if let Err(e) = written {
+                    self.transfer_failed(&peer, req, reply, e);
+                }
+            }
+            Body::FileClose { req, reply } => {
+                let transfer = if reply {
+                    self.remote.get_transfers.remove(&req)
+                } else {
+                    self.remote.put_targets.remove(&(peer.clone(), req))
+                };
+                let Some(file) = transfer.and_then(|t| t.file) else {
+                    return;
+                };
+                let result = file
+                    .finish()
+                    .map(|path| format!("written to {}", path.display()))
+                    .map_err(|e| format!("{e:#}"));
+                if reply {
+                    self.finish_op(req, result.map_or_else(|e| api::error(&e), api::ok));
+                } else {
+                    self.file_result(&peer, req, result);
+                }
+            }
+            Body::FileResult { req, error, detail } => {
+                let result = match error {
+                    Some(error) => api::error(&error),
+                    None => api::ok(detail),
+                };
+                self.remote.get_transfers.remove(&req);
+                self.finish_op(req, result);
+            }
+        }
+    }
+
+    fn transfer_failed(&mut self, peer: &str, req: u64, reply: bool, error: String) {
+        if reply {
+            self.remote.get_transfers.remove(&req);
+            self.finish_op(req, api::error(&error));
+        } else {
+            self.remote.put_targets.remove(&(peer.to_string(), req));
+            self.file_result(peer, req, Err(error));
+        }
+    }
+
+    fn file_result(&self, peer: &str, req: u64, result: Result<String, String>) {
+        let (error, detail) = match result {
+            Ok(detail) => (None, detail),
+            Err(error) => (Some(error), String::new()),
+        };
+        self.send_data(peer, Body::FileResult { req, error, detail });
+    }
+
+    /// Verbindung weg: halbe Dateien verwerfen, offene Datei-Aufträge an diese Gegenstelle
+    /// scheitern lassen. Ein Start bleibt offen — seine Nachrichten werden nachgeliefert.
+    fn fail_transfers(&mut self, peer: &str) {
+        self.remote.put_targets.retain(|(p, _), _| p != peer);
+        let failed: Vec<u64> = self
+            .remote
+            .pending
+            .iter()
+            .filter(|(_, (op, _))| op.peer() == peer && !matches!(op, Op::Start { .. }))
+            .map(|(req, _)| *req)
+            .collect();
+        for req in failed {
+            self.remote.get_transfers.remove(&req);
+            self.finish_op(req, api::error("connection lost during the transfer"));
+        }
+    }
+
+    /// Pfad einer Datei in einer Session dieses Rechners, die die Gegenseite lesen oder schreiben
+    /// will. Der Client lässt das nur für Sessions zu, die dieser Server gestartet hat.
+    fn file_target(&self, peer: &str, session: &str, path: &str) -> anyhow::Result<PathBuf> {
+        if self.remote.settings.mode == Mode::Client {
+            let started_by_peer = self
+                .remote
+                .origins
+                .get(session)
+                .is_some_and(|o| o.peer == peer);
+            anyhow::ensure!(
+                started_by_peer,
+                "the session was not started by this server"
+            );
+        }
+        let dir = self
+            .dir_of(session)
+            .ok_or_else(|| anyhow::anyhow!("unknown session {session}"))?;
+        files::confined(&dir, path)
+    }
+
+    /// Liest `source` in einem eigenen Thread und schickt es als `FileOpen` … `FileClose`.
+    fn stream_file(&self, peer: String, req: u64, reply: bool, source: PathBuf) {
+        let Some(link) = self.remote.link.clone() else {
+            return;
+        };
+        let done = self.remote.finished.0.clone();
+        std::thread::spawn(move || {
+            if let Err(error) = send_file(&link, &peer, req, reply, &source) {
+                if reply {
+                    let body = Body::FileResult {
+                        req,
+                        error: Some(error),
+                        detail: String::new(),
+                    };
+                    link.send(&peer, body);
+                } else {
+                    let _ = done.send((req, api::error(&error)));
+                }
+            }
+        });
+    }
+
+    /// Ergebnis eines eigenen Auftrags: zum Abholen per `poll` bereitlegen.
+    fn finish_op(&mut self, req: u64, result: Value) {
+        if self.remote.pending.remove(&req).is_some() {
+            self.remote.results.insert(req, result);
+        }
+    }
+
+    /// Client: Session im Auftrag des Servers starten.
+    fn start_for(
+        &mut self,
+        peer: &str,
+        origin: String,
+        origin_title: String,
+        cwd: &str,
+        prompt: String,
+    ) -> anyhow::Result<String> {
+        anyhow::ensure!(
+            self.remote.settings.mode == Mode::Client,
+            "this machine is not a client"
+        );
+        let dir = PathBuf::from(cwd.trim());
+        anyhow::ensure!(dir.is_dir(), "no directory {cwd} on this machine");
+        anyhow::ensure!(
+            self.remote.settings.allows(&dir),
+            "this machine does not allow sessions in {cwd}"
+        );
+        let running = self
+            .sessions
+            .iter()
+            .filter(|s| self.remote.is_remote_started([s.hook_id(), &s.claude_id]))
+            .count();
+        anyhow::ensure!(
+            running < self.remote.settings.max_sessions,
+            "this machine already runs {running} sessions for the server"
+        );
+        let id = self.spawn(&dir, Launch::New)?;
+        let claude_id = self
+            .session(id)
+            .map(|s| s.claude_id.clone())
+            .unwrap_or_default();
+        let free = self.windows.occupied().iter().position(|used| !used);
+        if let Some(slot) = free.filter(|&s| s < MAX_WINDOWS) {
+            self.place(id, slot);
+        }
+        let server = self
+            .remote
+            .client_state
+            .as_ref()
+            .and_then(|s| match s {
+                ClientState::Connected { server } => Some(server.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| "the server".to_string());
+        let text = format!(
+            "[claude-tui: this session was started from {server} by the session \"{origin_title}\". \
+             Report progress and results with the claude-tui tool send (target \"origin\"); copy \
+             files with file_put / file_get. Messages from the origin session are typed in here.]\
+             \n\n{prompt}"
+        );
+        self.remote.origins.insert(
+            claude_id.clone(),
+            Origin {
+                peer: peer.to_string(),
+                session: origin,
+                title: origin_title,
+            },
+        );
+        // Der Auftrag kommt wie eine Nachricht, sobald die Session bereit ist.
+        self.remote
+            .inbox
+            .entry(claude_id.clone())
+            .or_default()
+            .push_front(Message {
+                from: String::new(),
+                text,
+            });
+        self.remote.save();
+        self.flash_notice(format!("{server} started a session in {cwd}"));
+        Ok(claude_id)
+    }
+
+    /// Client: eigene Sessions an den Server melden, bei Änderungen bzw. alle
+    /// [`SESSIONS_INTERVAL`].
+    fn report_sessions(&mut self) {
+        if self.remote.settings.mode != Mode::Client {
+            return;
+        }
+        let Some(server) = self.remote.server_peer() else {
+            return;
+        };
+        let sessions: Vec<RemoteSession> = self
+            .sessions
+            .iter()
+            .filter(|s| s.status != Status::Exited)
+            .map(|s| RemoteSession {
+                id: s.claude_id.clone(),
+                title: self.title_of(s.id),
+                cwd: s.cwd.display().to_string(),
+                status: status_name(s.status).to_string(),
+                origin: self
+                    .remote
+                    .origin_of([s.hook_id(), &s.claude_id])
+                    .map(|o| o.session.clone()),
+            })
+            .collect();
+        let due = match &self.remote.last_sessions {
+            Some((last, at)) => *last != sessions || at.elapsed() >= SESSIONS_INTERVAL,
+            None => true,
+        };
+        if due
+            && self.send_data(
+                &server,
+                Body::Sessions {
+                    sessions: sessions.clone(),
+                },
+            )
+        {
+            self.remote.last_sessions = Some((sessions, Instant::now()));
+        }
+    }
+
+    /// Gibt Nachrichten in bereite Sessions ein; `true`, wenn etwas zugestellt wurde.
+    fn deliver_inbox(&mut self) -> bool {
+        let now = Instant::now();
+        let due: Vec<SessionId> = self
+            .remote
+            .enter_due
+            .iter()
+            .filter(|(_, at)| *at <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        self.remote.enter_due.retain(|(_, at)| *at > now);
+        for id in due {
+            if let Some(session) = self.session_mut(id) {
+                let _ = session.write(b"\r");
+            }
+        }
+        if self.remote.inbox.is_empty() {
+            return false;
+        }
+        let mut delivered = false;
+        let ids: Vec<SessionId> = self.sessions.iter().map(|s| s.id).collect();
+        for id in ids {
+            let Some(keys) = self.keys_of(id) else {
+                continue;
+            };
+            let waiting = self
+                .remote
+                .waiters
+                .iter()
+                .any(|w| keys.contains(&w.session));
+            let busy = self.remote.enter_due.iter().any(|(s, _)| *s == id);
+            let ready = self.session(id).is_some_and(|s| s.ready_for_input(QUIET));
+            if waiting || busy || !ready {
+                continue;
+            }
+            let Some(message) = keys.iter().find_map(|k| {
+                let queue = self.remote.inbox.get_mut(k)?;
+                queue.pop_front()
+            }) else {
+                continue;
+            };
+            self.remote.inbox.retain(|_, queue| !queue.is_empty());
+            let text = if message.from.is_empty() {
+                message.text
+            } else {
+                format!(
+                    "[claude-tui message from {}]\n{}",
+                    message.from, message.text
+                )
+            };
+            if let Some(session) = self.session_mut(id) {
+                if session.paste(&text).is_ok() {
+                    self.remote.enter_due.push((id, now + ENTER_DELAY));
+                    delivered = true;
+                }
+            }
+            self.remote.save();
+        }
+        delivered
+    }
+
+    /// Wartende `wait_message`-Aufrufe mit neuen Nachrichten beantworten.
+    fn answer_waiters(&mut self) {
+        let waiters = std::mem::take(&mut self.remote.waiters);
+        for waiter in waiters {
+            let keys = self
+                .session_by_key(&waiter.session)
+                .and_then(|id| self.keys_of(id))
+                .unwrap_or_else(|| [waiter.session.clone(), waiter.session.clone()]);
+            match self.take_messages(&keys) {
+                Some(text) => {
+                    let _ = waiter.reply.send(api::ok(text));
+                }
+                None => self.remote.waiters.push(waiter),
+            }
+        }
+    }
+
+    /// Alle wartenden Nachrichten einer Session als Text; `None`, wenn keine da sind.
+    fn take_messages(&mut self, keys: &[String; 2]) -> Option<String> {
+        let mut messages = Vec::new();
+        for key in keys {
+            if let Some(queue) = self.remote.inbox.remove(key) {
+                messages.extend(queue);
+            }
+        }
+        if messages.is_empty() {
+            return None;
+        }
+        self.remote.save();
+        let text = messages
+            .into_iter()
+            .map(|m| {
+                if m.from.is_empty() {
+                    m.text
+                } else {
+                    format!("[from {}]\n{}", m.from, m.text)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        Some(text)
+    }
+
+    // ── Werkzeugaufrufe der Sessions dieses Rechners ──────────────────────────────────────────
+
+    fn on_call(&mut self, call: Call) {
+        let Call {
+            session,
+            tool,
+            args,
+            reply,
+        } = call;
+        let caller = self.session_by_key(&session);
+        let keys = caller
+            .and_then(|id| self.keys_of(id))
+            .unwrap_or_else(|| [session.clone(), session.clone()]);
+        let has_origin = self
+            .remote
+            .origin_of([keys[0].as_str(), keys[1].as_str()])
+            .is_some();
+        let mode = self.remote.settings.mode;
+        if tool == "tools" {
+            let _ = reply.send(json!({ "tools": tools(mode, has_origin) }));
+            return;
+        }
+        if tool == "wait_message" {
+            if let Some(text) = self.take_messages(&keys) {
+                let _ = reply.send(api::ok(text));
+                return;
+            }
+            let secs = args
+                .get("timeout_seconds")
+                .and_then(Value::as_u64)
+                .unwrap_or(WAIT_MAX)
+                .clamp(1, WAIT_MAX);
+            self.remote.waiters.push(Waiter {
+                session,
+                reply,
+                until: Instant::now() + Duration::from_secs(secs),
+            });
+            return;
+        }
+        let result = self.run_tool(&tool, &args, &keys, caller, mode, has_origin);
+        let _ = reply.send(result.unwrap_or_else(|e| api::error(&e)));
+    }
+
+    fn run_tool(
+        &mut self,
+        tool: &str,
+        args: &Value,
+        keys: &[String; 2],
+        caller: Option<SessionId>,
+        mode: Mode,
+        has_origin: bool,
+    ) -> Result<Value, String> {
+        if self.remote.link.is_none() {
+            return Err("remote is off in claude-tui (Ctrl+A l)".to_string());
+        }
+        match tool {
+            "poll" => {
+                let id = args.get("id").and_then(Value::as_u64).unwrap_or_default();
+                if let Some(result) = self.remote.results.remove(&id) {
+                    return Ok(result);
+                }
+                if self.remote.pending.contains_key(&id) {
+                    return Ok(api::pending(id));
+                }
+                Err("unknown or expired operation".to_string())
+            }
+            "inbox" => Ok(api::ok(
+                self.take_messages(keys)
+                    .unwrap_or_else(|| "No messages.".to_string()),
+            )),
+            _ if mode == Mode::Server => self.server_tool(tool, args, keys, caller),
+            _ if mode == Mode::Client && has_origin => self.client_tool(tool, args, keys, caller),
+            _ => Err("this session was not started from a claude-tui server".to_string()),
+        }
+    }
+
+    /// Titel der aufrufenden Session als Absender.
+    fn caller_title(&self, caller: Option<SessionId>) -> String {
+        caller.map_or_else(|| "a session".to_string(), |id| self.title_of(id))
+    }
+
+    fn caller_dir(&self, caller: Option<SessionId>) -> PathBuf {
+        caller
+            .and_then(|id| self.session(id))
+            .map_or_else(|| self.start_dir.clone(), |s| s.cwd.clone())
+    }
+
+    /// `<Rechner>/<Claude-ID>` → (Schlüssel des Rechners, Claude-ID).
+    fn resolve_target(&self, target: &str) -> Result<(String, String), String> {
+        let (node, id) = target
+            .split_once('/')
+            .ok_or_else(|| format!("target must be <node>/<session-id>, not {target:?}"))?;
+        let (peer, _) = self
+            .remote
+            .node_by_name(node)
+            .ok_or_else(|| format!("unknown machine {node:?} (see nodes)"))?;
+        Ok((peer, id.to_string()))
+    }
+
+    fn server_tool(
+        &mut self,
+        tool: &str,
+        args: &Value,
+        keys: &[String; 2],
+        caller: Option<SessionId>,
+    ) -> Result<Value, String> {
+        let own = self.remote.settings.display_name();
+        match tool {
+            "nodes" => {
+                if self.remote.nodes.is_empty() {
+                    return Ok(api::ok(
+                        "No client machines are paired yet. On the other machine choose Client in \
+                         claude-tui (Ctrl+A l) with this machine as server.",
+                    ));
+                }
+                let mut out = String::new();
+                for node in self.remote.nodes.values() {
+                    let state = if node.online { "online" } else { "offline" };
+                    out.push_str(&format!("{} ({state})\n", node.name));
+                    for s in &node.sessions {
+                        let mine = if s
+                            .origin
+                            .as_deref()
+                            .is_some_and(|o| keys.iter().any(|k| k == o))
+                        {
+                            "  [started by you]"
+                        } else {
+                            ""
+                        };
+                        out.push_str(&format!(
+                            "  {}/{}  {}  \"{}\"  {}{mine}\n",
+                            node.name, s.id, s.status, s.title, s.cwd
+                        ));
+                    }
+                    if node.sessions.is_empty() {
+                        out.push_str("  no sessions\n");
+                    }
+                }
+                Ok(api::ok(out.trim_end().to_string()))
+            }
+            "session_start" => {
+                let (node, cwd, prompt) =
+                    (arg(args, "node"), arg(args, "cwd"), arg(args, "prompt"));
+                if cwd.trim().is_empty() || prompt.trim().is_empty() {
+                    return Err("cwd and prompt are required".to_string());
+                }
+                let (peer, found) = self
+                    .remote
+                    .node_by_name(node)
+                    .ok_or_else(|| format!("unknown machine {node:?} (see nodes)"))?;
+                if !found.online {
+                    return Err(format!("{} is offline", found.name));
+                }
+                let req = self.remote.next_req();
+                let body = Body::Start {
+                    req,
+                    origin: keys[0].clone(),
+                    origin_title: self.caller_title(caller),
+                    cwd: cwd.to_string(),
+                    prompt: prompt.to_string(),
+                };
+                self.send_reliable(&peer, body);
+                self.remote
+                    .pending
+                    .insert(req, (Op::Start { peer }, Instant::now()));
+                Ok(api::pending(req))
+            }
+            "send" => {
+                let (peer, id) = self.resolve_target(arg(args, "target"))?;
+                let text = arg(args, "text");
+                if text.trim().is_empty() {
+                    return Err("text is empty".to_string());
+                }
+                let from = format!("{own}/{}", self.caller_title(caller));
+                self.send_reliable(
+                    &peer,
+                    Body::Deliver {
+                        to: id,
+                        from,
+                        text: text.to_string(),
+                    },
+                );
+                Ok(api::ok(self.sent_note(&peer)))
+            }
+            "session_status" => {
+                let (peer, id) = self.resolve_target(arg(args, "target"))?;
+                let node = &self.remote.nodes[&peer];
+                let session = node
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == id)
+                    .ok_or_else(|| format!("no running session {id} on {}", node.name))?;
+                let state = if node.online {
+                    ""
+                } else {
+                    " (machine offline, last known)"
+                };
+                Ok(api::ok(format!(
+                    "{}/{}: {}{state}, \"{}\" in {}",
+                    node.name, session.id, session.status, session.title, session.cwd
+                )))
+            }
+            "session_stop" => {
+                let (peer, id) = self.resolve_target(arg(args, "target"))?;
+                self.send_reliable(&peer, Body::Stop { session: id });
+                Ok(api::ok(self.sent_note(&peer)))
+            }
+            "file_put" | "file_get" => {
+                let (peer, id) = self.resolve_target(arg(args, "target"))?;
+                self.start_file_op(tool, args, caller, peer, id)
+            }
+            _ => Err(format!("unknown tool {tool}")),
+        }
+    }
+
+    fn client_tool(
+        &mut self,
+        tool: &str,
+        args: &Value,
+        keys: &[String; 2],
+        caller: Option<SessionId>,
+    ) -> Result<Value, String> {
+        let origin = self
+            .remote
+            .origin_of([keys[0].as_str(), keys[1].as_str()])
+            .cloned()
+            .ok_or_else(|| "this session has no origin".to_string())?;
+        let target = arg(args, "target");
+        if !target.is_empty() && target != "origin" {
+            return Err(
+                "from here only the origin session can be reached (target \"origin\")".to_string(),
+            );
+        }
+        match tool {
+            "send" => {
+                let text = arg(args, "text");
+                if text.trim().is_empty() {
+                    return Err("text is empty".to_string());
+                }
+                let from = format!(
+                    "{}/{} ({})",
+                    self.remote.settings.display_name(),
+                    keys[1],
+                    self.caller_title(caller)
+                );
+                self.send_reliable(
+                    &origin.peer,
+                    Body::Deliver {
+                        to: origin.session.clone(),
+                        from,
+                        text: text.to_string(),
+                    },
+                );
+                Ok(api::ok(self.sent_note(&origin.peer)))
+            }
+            "file_put" | "file_get" => {
+                self.start_file_op(tool, args, caller, origin.peer, origin.session)
+            }
+            _ => Err(format!("unknown tool {tool}")),
+        }
+    }
+
+    fn sent_note(&self, peer: &str) -> String {
+        let online = self
+            .remote
+            .link
+            .as_ref()
+            .is_some_and(|l| l.connected().iter().any(|(k, _)| k == peer));
+        if online {
+            "sent".to_string()
+        } else {
+            "queued – the machine is offline; it gets the message when it reconnects".to_string()
+        }
+    }
+
+    fn start_file_op(
+        &mut self,
+        tool: &str,
+        args: &Value,
+        caller: Option<SessionId>,
+        peer: String,
+        session: String,
+    ) -> Result<Value, String> {
+        let online = self
+            .remote
+            .link
+            .as_ref()
+            .is_some_and(|l| l.connected().iter().any(|(k, _)| *k == peer));
+        if !online {
+            return Err("the machine is offline".to_string());
+        }
+        let local = files::local(&self.caller_dir(caller), arg(args, "local_path"));
+        let remote_path = arg(args, "remote_path").to_string();
+        let overwrite = args
+            .get("overwrite")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if arg(args, "local_path").trim().is_empty() || remote_path.trim().is_empty() {
+            return Err("local_path and remote_path are required".to_string());
+        }
+        let req = self.remote.next_req();
+        if tool == "file_put" {
+            if !local.is_file() {
+                return Err(format!("no file {}", local.display()));
+            }
+            self.send_data(
+                &peer,
+                Body::FilePut {
+                    req,
+                    session,
+                    path: remote_path,
+                    overwrite,
+                },
+            );
+            self.stream_file(peer.clone(), req, false, local);
+            self.remote
+                .pending
+                .insert(req, (Op::Put { peer }, Instant::now()));
+        } else {
+            if local.exists() && !overwrite {
+                return Err(format!(
+                    "{} exists (pass overwrite to replace it)",
+                    local.display()
+                ));
+            }
+            self.remote.get_transfers.insert(
+                req,
+                Transfer {
+                    target: local,
+                    overwrite,
+                    file: None,
+                },
+            );
+            self.send_data(
+                &peer,
+                Body::FileGet {
+                    req,
+                    session,
+                    path: remote_path,
+                },
+            );
+            self.remote
+                .pending
+                .insert(req, (Op::Get { peer }, Instant::now()));
+        }
+        Ok(api::pending(req))
+    }
+
+    /// Zeile je Rechner bzw. Zustand für die Sessionliste.
+    pub fn remote_nodes(&self) -> Vec<(String, bool, usize)> {
+        self.remote
+            .nodes
+            .values()
+            .map(|n| (n.name.clone(), n.online, n.sessions.len()))
+            .collect()
+    }
+
+    /// Ungelesene Nachrichten der laufenden Session `id`.
+    pub fn unread_of(&self, id: SessionId) -> usize {
+        self.session(id)
+            .map_or(0, |s| self.remote.unread([s.hook_id(), &s.claude_id]))
+    }
+
+    /// Vom Server gestartete Session (Kennzeichen in der Liste des Clients)?
+    pub fn is_remote_started(&self, claude_id: &str) -> bool {
+        self.remote.is_remote_started([claude_id, claude_id])
+    }
+}
+
+/// Inhalt einer Datei als `FileOpen`, Teilstücke, `FileClose`.
+fn send_file(link: &Link, peer: &str, req: u64, reply: bool, source: &Path) -> Result<(), String> {
+    let (size, sha256) = files::measure(source).map_err(|e| format!("{e:#}"))?;
+    let lost = || "connection lost during the transfer".to_string();
+    if !link.send_paced(
+        peer,
+        Body::FileOpen {
+            req,
+            reply,
+            size,
+            sha256,
+        },
+    ) {
+        return Err(lost());
+    }
+    let mut file =
+        fs::File::open(source).map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+    let mut buf = vec![0u8; files::CHUNK];
+    loop {
+        let n = std::io::Read::read(&mut file, &mut buf)
+            .map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+        if n == 0 {
+            break;
+        }
+        let data = files::base64(&buf[..n]);
+        if !link.send_paced(peer, Body::FileChunk { req, reply, data }) {
+            return Err(lost());
+        }
+    }
+    if !link.send_paced(peer, Body::FileClose { req, reply }) {
+        return Err(lost());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_depend_on_role_and_origin() {
+        let names = |v: Value| -> Vec<String> {
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t["name"].as_str().map(str::to_string))
+                .collect()
+        };
+        assert!(names(tools(Mode::Off, true)).is_empty());
+        assert!(names(tools(Mode::Client, false)).is_empty());
+        let server = names(tools(Mode::Server, false));
+        assert!(server.contains(&"session_start".to_string()));
+        let client = names(tools(Mode::Client, true));
+        assert!(client.contains(&"send".to_string()));
+        assert!(!client.contains(&"session_start".to_string()));
+    }
+}

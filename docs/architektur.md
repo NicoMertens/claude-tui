@@ -8,11 +8,13 @@
 | `portable-pty` | echtes Pseudo-Terminal je Session (ConPTY unter Windows) |
 | `vt100` 0.18 | Terminal-Emulation: wertet die Ausgabe der Session zu einem Bildschirm aus |
 | `serde` + `serde_json`, `uuid` | Claude-Protokolle und `state.json` lesen/schreiben, Session-IDs |
+| `snow` 0.10 | Noise-Protokoll für die Verbindung zu anderen Rechnern (nur X25519, ChaCha20-Poly1305, SHA-256) |
 
 **Größe der Binary:** Das Release-Profil optimiert auf Größe (`opt-level = "z"`, `panic = "abort"`,
 LTO, gestrippt). Für HTTPS steckt bewusst kein eigener TLS-Stack in der Datei (`rustls` + `ring` +
 Mozilla-Zertifikate hätten rund 1,3 MB gekostet): Updates laden über `curl` bzw. das TLS des
-Betriebssystems. Ergebnis unter Windows x64: rund 1,06 MB statt 3,17 MB. Ein Panic-Hook in
+Betriebssystems. Ergebnis unter Windows x64: rund 1,75 MB, davon rund 0,45 MB für die Verbindung
+zu anderen Rechnern (`snow` samt Kryptografie, MCP-Server). Ein Panic-Hook in
 `main.rs` setzt das Terminal auch beim Abbruch zurück.
 
 Den `vt100`-Bildschirm zeichnet das eigene Widget `term_view.rs`, nicht `tui-term`: dessen Version
@@ -50,7 +52,16 @@ ratatui 0.29 (exakt 0.2.0) ausschließt — daher ratatui 0.30.
 | `session.rs` | eine Session: PTY öffnen, Prozess sofort oder später starten (Startreihe beim Wiederherstellen), Lese-Thread, Statuserkennung (Hooks, sonst Heuristik), Schreiben, Resize |
 | `trace.rs` | Zeitmessung bei `CLAUDE_TUI_TRACE=1`: Zeilen mit Unix-ms und PID nach `trace.log` (App und Hook-Prozesse) |
 | `hooks.rs` | Claude-Code-Hooks: `--settings`-Datei erzeugen (HTTP-Hooks, sonst Befehls-Hooks), Event → Zustand → Statusdatei, Statusdateien lesen und aufräumen |
-| `hook_server.rs` | HTTP-Server auf `127.0.0.1` für die Hook-Meldungen (eine Anfrage je Event, Token im Pfad) |
+| `hook_server.rs` | HTTP-Server auf `127.0.0.1` für die Hook-Meldungen (eine Anfrage je Event, Token im Pfad) und die Werkzeug-Aufrufe des MCP-Servers (`/api/<Token>`, Antwort als JSON) |
+| `mcp.rs` | `claude-tui mcp`: MCP-Server über stdin/stdout, den Claude Code je Session startet; reicht Werkzeugliste und Aufrufe per HTTP an die laufende claude-tui weiter, zerlegt `wait_message` in Abschnitte von 20 s und fragt Aufrufe mit `pending` über `poll` nach (mit Fortschrittsmeldungen, damit Claude Code lange Aufrufe nicht abbricht) |
+| `remote/config.rs` | `remote.json` (Rolle, Port, Server, Name, erlaubte Verzeichnisse, Höchstzahl Sessions), eigener Schlüssel (`remote-key.json`), gekoppelte Rechner (`remote-peers.json`), Kopplungscode |
+| `remote/wire.rs` | Noise-Handshake `XX_25519_ChaChaPoly_SHA256` über TCP, Rahmen mit Längenpräfix; eine Nachricht darf mehrere Noise-Rahmen umfassen (bis 4 MiB) |
+| `remote/proto.rs` | Nachrichten zwischen Server und Client (JSON): Hello, Kopplung, `Reliable` mit Quittung, `Data` ohne; Inhalte Start, Nachricht, Stop, Sessionliste, Dateien |
+| `remote/link.rs` | Verbindungen: Server nimmt an und fragt bei Unbekannten nach der Kopplung, Client verbindet sich mit wachsendem Abstand neu; Ping alle 20 s; Warteschlange `remote-outbox.json` für quittierte Nachrichten, Doppeltes wird verworfen |
+| `remote/files.rs` | Dateien in Teilstücken von 256 KiB (Base64): Pfade der Gegenseite auf den Arbeitsordner beschränken, in eine Teil-Datei schreiben und erst nach Prüfung von Größe und SHA-256 umbenennen |
+| `remote/api.rs` | Brücke vom HTTP-Thread zur App: Aufruf in einen Kanal, Antwort abwarten (höchstens 60 s) |
+| `app/remote.rs` | Remote-Zustand der App: Werkzeuge je Rolle ausführen, Sessions auf dem Client starten, Nachrichten in `remote-state.json` puffern und in die fertige Session eintippen, Sessionliste an den Server melden, Kopplungsabfrage |
+| `remotepick.rs` | Dialog `Ctrl+A l`: Rolle, Port, Server, gekoppelte Rechner entfernen |
 | `waiting.rs` | Hinweis auf wartende Sessions: Wechsel auf „wartet“ erkennen (außer im Fenster mit Fokus), `CLAUDE_TUI_NO_BELL` |
 | `keys.rs` | Tastendruck → xterm-Bytefolge (inkl. Application-Cursor-Mode und AltGr), `Ctrl+Pfeil` als Fokuswechsel, `Alt`/`Ctrl+Zahl` als Schnellwahl |
 | `ui.rs` | Zeichnen: Sessionliste (Menühinweis in der untersten Zeile; ausblendbar, dann Fenster in voller Breite), Fenster ohne Rahmen mit Kopfzeile (Nummer, Zustand, Fokus) und Trennlinie, nur das temporäre mit Rahmen, Menü als blaues Overlay mittig über dem Bereich mit dem Fokus (Fenster oder Sessionliste) |
@@ -250,6 +261,35 @@ Wiederherstellen wird verbunden statt übersprungen.
 Grenzen: Eine PID, die nach einem Absturz an einen anderen Prozess vergeben wurde, hält eine
 liegengebliebene Datei am Leben (nur eine überflüssige Rückfrage). Ohne Datei (alte
 Versionen) wird eine untätige externe Session nicht erkannt.
+
+## Andere Rechner
+
+Bedienung siehe [Bedienung](bedienung.md#andere-rechner-remote). Ablauf:
+
+1. **Verbindung:** Der Client baut eine TCP-Verbindung zum Server auf, beide führen den
+   Noise-Handshake `XX` aus und kennen danach den statischen Schlüssel der Gegenseite. Ein
+   unbekannter Client bekommt `Pending` mit einem Code aus SHA-256 beider Schlüssel; der Server
+   koppelt erst nach Bestätigung im Menü. Der Client vertraut dem ersten Server, dem er begegnet
+   (danach nur noch diesem Schlüssel). Reines TCP statt WebSocket: beide Seiten sind claude-tui,
+   kein Browser und kein Proxy dazwischen.
+2. **Werkzeuge:** Jede Session startet mit `--mcp-config mcp-<PID>.json` (immer als letztes
+   Argument, weil Claude Code dort mehrere Werte annimmt) und der Freigabe `mcp__claude-tui` in
+   der `--settings`-Datei. Der MCP-Prozess erbt `CLAUDE_TUI_SESSION` und schickt jeden Aufruf mit
+   dieser Kennung an `/api/<Token>`; der Token liegt nur in der Konfigurationsdatei.
+3. **Start:** `session_start` schickt `Start` an den Client. Der startet eine neue Session im
+   genannten Verzeichnis (sofern erlaubt und unter der Höchstzahl), legt sie in ein freies Fenster,
+   merkt sich die auftraggebende Session (`origin`) und stellt den Auftrag als erste Nachricht zu.
+4. **Nachrichten:** `Deliver` geht als `Reliable` (quittiert, bei Abbruch erneut gesendet). Beim
+   Empfänger landet sie im Postfach der Session; eingetippt wird sie, wenn der Hook die Session als
+   fertig meldet und seit 3 s keine Taste kam (Text einfügen, `Enter` 400 ms später). Die
+   Sessionliste des Clients geht als `Data` (ohne Quittung) bei jeder Änderung und in festen Abständen an den Server.
+5. **Dateien:** `FilePut`/`FileGet`, dann `FileOpen`, `FileChunk` …, `FileClose`; die Teilstücke
+   gehen als `Data` mit Gegendruck (höchstens 16 unterwegs), das Ergebnis meldet `FileResult`.
+   Lange Aufrufe beantwortet die App mit `pending`, der MCP-Server fragt mit `poll` nach.
+
+Unter Windows gelten Lese- und Schreibgrenzen eines Sockets nur für das Handle, an dem sie gesetzt
+werden, nicht für dessen Klone — Leser und Schreiber setzen ihre Grenzen deshalb selbst
+(`Reader::set_timeout`, `Writer::set_timeout`).
 
 ## Grenzen / nächste Schritte
 
