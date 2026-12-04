@@ -22,7 +22,8 @@ use crate::{
     menu::Menu,
     noteedit::{Kind as EditorKind, NoteEditor},
     notelist,
-    remotepick::{RemotePicker, Row as RemoteRow},
+    remote::Mode,
+    remotepick::{RemotePicker, Row as RemoteRow, Screen as RemoteScreen},
     session::Status,
     tags,
     term_view::TermView,
@@ -201,27 +202,6 @@ fn join_separators(f: &mut Frame, views: &[View]) {
 }
 
 fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
-    // Das Menü erscheint als Overlay über den Fenstern; im unteren Rahmen der Liste steht nur, wie es
-    // sich öffnet (und ob ein Update wartet).
-    let mut hint = vec![
-        Span::raw(" "),
-        Span::styled(keys::PREFIX_HINT, Style::default().fg(theme::ACCENT)),
-        Span::styled(" Menu", Style::default().fg(theme::MUTED)),
-    ];
-    if !app.marked.is_empty() {
-        hint.push(Span::styled(
-            format!(" · {} marked", app.marked.len()),
-            Style::default().fg(theme::MENU),
-        ));
-    }
-    if let Some(update) = &app.update {
-        hint.push(Span::styled(
-            format!(" · v{} available (u)", update.version),
-            Style::default().fg(theme::MENU),
-        ));
-    }
-    hint.push(Span::raw(" "));
-
     let focused = app.windows.active().is_none();
     let name_style = if focused {
         header_label_style(true)
@@ -239,38 +219,75 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
     ];
     let block = Block::default()
         .padding(Padding::horizontal(1))
-        .title(Line::from(title))
-        .title_bottom(Line::from(hint));
+        .title(Line::from(title));
     let inner = block.inner(area);
     f.render_widget(block.style(Style::default().bg(theme::SIDEBAR_BG)), area);
     draw_header(f, area, focused);
 
-    let width = inner.width as usize;
-    let mut bottom_lines = Vec::new();
+    let mut status = status_lines(app, inner.width as usize);
+    // Passt die Statusleiste nicht ganz hinein, bleiben ihre unteren Zeilen sichtbar.
+    let skip = status.len().saturating_sub(inner.height as usize);
+    status.drain(..skip);
+    let height = status.len() as u16;
+    let [list_area, bottom] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(inner);
+    draw_session_list(f, app, list_area);
+    if height > 0 {
+        // Hinterlegt über die ganze Breite der Liste, der Text mit ihrem Rand.
+        let bar = Rect {
+            x: area.x,
+            width: area.width,
+            ..bottom
+        };
+        f.render_widget(
+            Block::default().style(Style::default().bg(theme::STATUS_BG)),
+            bar,
+        );
+        f.render_widget(Paragraph::new(status), bottom);
+    }
+}
+
+/// Statusleiste unten in der Sessionliste; leer, solange es nichts zu melden gibt. Das Menü
+/// (`Ctrl+A`) muss man kennen — die Hilfe nennt es.
+fn status_lines(app: &App, width: usize) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
     if app.active_only {
-        bottom_lines.push(filter_line(app, width));
+        lines.push(filter_line(app, width));
     }
     if let Some(search) = &app.search {
-        bottom_lines.push(search_line(app, search, width));
+        lines.push(search_line(app, search, width));
     }
-    bottom_lines.extend(remote_lines(app, width));
+    if !app.marked.is_empty() {
+        lines.push(status_line(
+            "■ ",
+            theme::MENU,
+            &format!("{} marked", app.marked.len()),
+            width,
+        ));
+    }
+    if let Some(update) = &app.update {
+        let text = format!("v{} available · {} u", update.version, keys::PREFIX_HINT);
+        lines.push(status_line("↑ ", theme::MENU, &text, width));
+    }
+    lines.extend(remote_lines(app, width));
     if let Some(notice) = &app.notice {
-        bottom_lines.push(Line::from(Span::styled(
+        lines.push(Line::from(Span::styled(
             head(notice, width),
             Style::default().fg(theme::WAITING),
         )));
     }
-    // Passt der untere Teil nicht ganz hinein, bleiben seine unteren Zeilen sichtbar.
-    let skip = bottom_lines.len().saturating_sub(inner.height as usize);
-    bottom_lines.drain(..skip);
-    let [list_area, bottom] = Layout::vertical([
-        Constraint::Min(0),
-        Constraint::Length(bottom_lines.len() as u16),
-    ])
-    .areas(inner);
+    lines
+}
 
-    draw_session_list(f, app, list_area);
-    f.render_widget(Paragraph::new(bottom_lines), bottom);
+/// Zeile der Statusleiste: farbiges Symbol, gedämpfter Text.
+fn status_line(symbol: &str, color: Color, text: &str, width: usize) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(symbol.to_string(), Style::default().fg(color)),
+        Span::styled(
+            head(text, width.saturating_sub(symbol.chars().count())),
+            Style::default().fg(theme::MUTED),
+        ),
+    ])
 }
 
 /// Höchstens so viele Rechner zeigt die Sessionliste unten an.
@@ -800,11 +817,15 @@ fn draw_overlay(f: &mut Frame, app: &App) {
     );
     let remote = app.remote_picker.as_ref();
     let (title, rows, content_width) = match (remote, overlays) {
-        (Some(picker), _) => (
-            "Remote".to_string(),
-            remote_picker_lines(picker, 0).len(),
-            remote_picker_width(picker),
-        ),
+        (Some(picker), _) => {
+            let lines = remote_picker_lines(app, picker, 0);
+            let width = lines.iter().map(Line::width).max().unwrap_or(0);
+            (
+                remote_picker_title(picker).to_string(),
+                lines.len(),
+                width.max(REMOTE_PICKER_MIN_WIDTH),
+            )
+        }
         (None, overlays) => match overlays {
             (Some(picker), ..) => (
                 "Directory".to_string(),
@@ -850,7 +871,7 @@ fn draw_overlay(f: &mut Frame, app: &App) {
     );
     let inner_width = area.width.saturating_sub(2) as usize;
     let lines = match (remote, overlays) {
-        (Some(picker), _) => remote_picker_lines(picker, inner_width),
+        (Some(picker), _) => remote_picker_lines(app, picker, inner_width),
         (None, overlays) => match overlays {
             (Some(picker), ..) => dir_picker_lines(picker, inner_width),
             (None, Some(picker), ..) => group_picker_lines(picker, inner_width),
@@ -979,68 +1000,144 @@ fn dir_picker_width(picker: &DirPicker) -> usize {
         .max(DIR_PICKER_MIN_WIDTH)
 }
 
-const REMOTE_PICKER_HINT: &str = " Enter save · ↑↓ move · ←→ role · Esc";
 const REMOTE_PICKER_MIN_WIDTH: usize = 44;
 
-fn remote_picker_lines(picker: &RemotePicker, width: usize) -> Vec<Line<'static>> {
-    let mode = match picker.mode {
-        crate::remote::Mode::Off => "Off",
-        crate::remote::Mode::Server => "Server – other machines connect here",
-        crate::remote::Mode::Client => "Client – connects to a server",
-    };
-    let field = |row: RemoteRow, label: &str, value: String, editable: bool| {
+fn remote_picker_title(picker: &RemotePicker) -> &'static str {
+    match (picker.screen, picker.running) {
+        (RemoteScreen::Server, _) => "Set up server",
+        (RemoteScreen::Client, _) => "Set up client",
+        (RemoteScreen::Status, Mode::Server) => "Remote · server",
+        (RemoteScreen::Status, Mode::Client) => "Remote · client",
+        (RemoteScreen::Choose | RemoteScreen::Status, _) => "Remote",
+    }
+}
+
+/// Inhalt des Remote-Dialogs je Ansicht. Mit `width` 0 ungekürzt und ohne Auffüllen — daraus
+/// ergibt sich die Breite des Dialogs.
+fn remote_picker_lines(app: &App, picker: &RemotePicker, width: usize) -> Vec<Line<'static>> {
+    let field = |row: RemoteRow, label: &str, value: &str| {
         let selected = picker.row == row;
-        let cursor = if selected && editable { "█" } else { "" };
-        let text = format!(" {label:<6}{value}{cursor}");
-        selectable(text, selected, width)
+        let cursor = if selected { "█" } else { "" };
+        selectable(format!(" {label:<8}{value}{cursor}"), selected, width)
     };
-    let mut lines = vec![field(RemoteRow::Mode, "Role", format!("◂ {mode} ▸"), false)];
-    for row in picker.rows() {
-        match row {
-            RemoteRow::Host => lines.push(field(row, "Server", picker.host.clone(), true)),
-            RemoteRow::Port => lines.push(field(row, "Port", picker.port.clone(), true)),
-            RemoteRow::Mode | RemoteRow::Peer(_) => {}
-        }
-    }
-    lines.push(muted(&format!(" This machine: {}", picker.own_name)));
-    if !picker.peers.is_empty() {
-        lines.push(section_title("paired machines · Del removes"));
-        for (i, peer) in picker.peers.iter().enumerate() {
-            let gone = picker.forget.contains(&peer.key);
-            let text = if gone {
-                format!(" {} – will be removed", peer.name)
-            } else {
-                format!(" {}", peer.name)
-            };
-            lines.push(selectable(
-                head(&text, width),
-                picker.row == RemoteRow::Peer(i),
-                width,
+    let action = |row: RemoteRow, key: char, label: &str| {
+        // Wie eine Menüzeile: Taste orange, die Auswahl über die ganze Breite hinterlegt.
+        let base = if picker.row == row {
+            Style::default().bg(theme::SELECTED_BG)
+        } else {
+            Style::default()
+        };
+        let rest = width.saturating_sub(4);
+        Line::from(vec![
+            Span::styled(format!(" {key}  "), base.fg(theme::ACCENT)),
+            Span::styled(format!("{label:<rest$}"), base.fg(theme::TEXT)),
+        ])
+    };
+    let info = |label: &str, value: String| {
+        Line::from(vec![
+            Span::styled(format!(" {label:<8}"), Style::default().fg(theme::MUTED)),
+            Span::styled(value, Style::default().fg(theme::TEXT)),
+        ])
+    };
+    let mut lines = Vec::new();
+    let hint = match picker.screen {
+        RemoteScreen::Choose => {
+            lines.push(muted(" Set up this machine as"));
+            lines.push(action(
+                RemoteRow::Role(Mode::Server),
+                's',
+                "Server – other machines connect here",
             ));
+            lines.push(action(
+                RemoteRow::Role(Mode::Client),
+                'c',
+                "Client – connect to a server",
+            ));
+            lines.push(Line::default());
+            lines.push(info("Name", picker.own_name.clone()));
+            if picker.running == Mode::Off {
+                " Enter next · ↑↓ move · Esc close"
+            } else {
+                " Enter next · ↑↓ move · Esc back"
+            }
         }
-    }
+        RemoteScreen::Server => {
+            lines.push(field(RemoteRow::Port, "Port", &picker.port));
+            lines.push(Line::default());
+            lines.push(muted(&format!(
+                " Clients connect to {}:{}",
+                picker.own_name, picker.port
+            )));
+            lines.push(muted(" The port must be open in the firewall."));
+            " Enter start server · Esc back"
+        }
+        RemoteScreen::Client => {
+            lines.push(field(RemoteRow::Host, "Server", &picker.host));
+            lines.push(field(RemoteRow::Port, "Port", &picker.port));
+            lines.push(Line::default());
+            lines.push(info("Name", picker.own_name.clone()));
+            " Enter connect · ↑↓ move · Esc back"
+        }
+        RemoteScreen::Status => {
+            let (role, address, stop) = match picker.running {
+                Mode::Client => (
+                    "client",
+                    format!("{}:{}", picker.host, picker.port),
+                    "Disconnect",
+                ),
+                _ => ("server", format!("port {}", picker.port), "Stop server"),
+            };
+            lines.push(info("Role", role.to_string()));
+            lines.push(info(
+                if picker.running == Mode::Client {
+                    "Server"
+                } else {
+                    "Listens"
+                },
+                address,
+            ));
+            lines.push(info("Name", picker.own_name.clone()));
+            if let Some(summary) = app.remote.summary() {
+                lines.push(info("State", summary));
+            }
+            lines.push(Line::default());
+            lines.push(action(RemoteRow::Setup, 'r', "Set up again …"));
+            lines.push(action(RemoteRow::Stop, 's', stop));
+            if !picker.peers.is_empty() {
+                lines.push(Line::default());
+                lines.push(section_title("paired machines · Del removes"));
+                let nodes = app.remote_nodes();
+                for (i, peer) in picker.peers.iter().enumerate() {
+                    let state = nodes
+                        .iter()
+                        .find(|(name, ..)| *name == peer.name)
+                        .map(|(_, online, sessions)| {
+                            if *online {
+                                format!(" · online · {sessions} sessions")
+                            } else {
+                                " · offline".to_string()
+                            }
+                        })
+                        .unwrap_or_default();
+                    lines.push(selectable(
+                        format!(" {}{state}", peer.name),
+                        picker.row == RemoteRow::Peer(i),
+                        width,
+                    ));
+                }
+            }
+            " Enter select · ↑↓ move · Esc close"
+        }
+    };
+    lines.push(Line::default());
     lines.push(match picker.error {
         Some(error) => Line::from(Span::styled(
             format!(" {error}"),
             Style::default().fg(theme::WAITING),
         )),
-        None => muted(REMOTE_PICKER_HINT),
+        None => muted(hint),
     });
     lines
-}
-
-fn remote_picker_width(picker: &RemotePicker) -> usize {
-    let peers = picker.peers.iter().map(|p| p.name.chars().count() + 20);
-    let fields = [
-        picker.host.chars().count() + 9,
-        picker.own_name.chars().count() + 15,
-        REMOTE_PICKER_HINT.chars().count(),
-    ];
-    peers
-        .chain(fields)
-        .max()
-        .unwrap_or(0)
-        .max(REMOTE_PICKER_MIN_WIDTH)
 }
 
 const GROUP_PICKER_HINT: &str = " Enter · ↑↓ pick · Esc";

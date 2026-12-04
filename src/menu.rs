@@ -214,7 +214,7 @@ pub const UPDATE: Entry = entry(
 pub const REMOTE: Entry = entry(
     'l',
     "Remote …",
-    "Connect machines: this one as server (port) or as client of a server; sessions started from then on get tools to start sessions on clients, send messages and copy files",
+    "Connect machines: set this one up as server (port) or as client of a server, or see the connection, stop it or set it up again; sessions started from then on get tools to start sessions on clients, send messages and copy files",
 );
 pub const HELP: Entry = entry('h', "Help", "Show this help");
 pub const QUIT: Entry = entry(

@@ -61,10 +61,10 @@ ratatui 0.29 (exakt 0.2.0) ausschließt — daher ratatui 0.30.
 | `remote/files.rs` | Dateien in Teilstücken von 256 KiB (Base64): Pfade der Gegenseite auf den Arbeitsordner beschränken, in eine Teil-Datei schreiben und erst nach Prüfung von Größe und SHA-256 umbenennen |
 | `remote/api.rs` | Brücke vom HTTP-Thread zur App: Aufruf in einen Kanal, Antwort abwarten (höchstens 60 s) |
 | `app/remote.rs` | Remote-Zustand der App: Werkzeuge je Rolle ausführen, Sessions auf dem Client starten, Nachrichten in `remote-state.json` puffern und in die fertige Session eintippen, Sessionliste an den Server melden, Kopplungsabfrage |
-| `remotepick.rs` | Dialog `Ctrl+A l`: Rolle, Port, Server, gekoppelte Rechner entfernen |
+| `remotepick.rs` | Dialog `Ctrl+A l` in Ansichten: Rolle wählen, Details (Port bzw. Server und Port), bei laufender Verbindung Status mit Beenden, Neu-Einrichten und Entfernen gekoppelter Rechner |
 | `waiting.rs` | Hinweis auf wartende Sessions: Wechsel auf „wartet“ erkennen (außer im Fenster mit Fokus), `CLAUDE_TUI_NO_BELL` |
 | `keys.rs` | Tastendruck → xterm-Bytefolge (inkl. Application-Cursor-Mode und AltGr), `Ctrl+Pfeil` als Fokuswechsel, `Alt`/`Ctrl+Zahl` als Schnellwahl |
-| `ui.rs` | Zeichnen: Sessionliste (Menühinweis in der untersten Zeile; ausblendbar, dann Fenster in voller Breite), Fenster ohne Rahmen mit Kopfzeile (Nummer, Zustand, Fokus) und Trennlinie, nur das temporäre mit Rahmen, Menü als blaues Overlay mittig über dem Bereich mit dem Fokus (Fenster oder Sessionliste) |
+| `ui.rs` | Zeichnen: Sessionliste (unten die heller hinterlegte Statusleiste, nur wenn es etwas zu melden gibt; ausblendbar, dann Fenster in voller Breite), Fenster ohne Rahmen mit Kopfzeile (Nummer, Zustand, Fokus) und Trennlinie, nur das temporäre mit Rahmen, Menü als blaues Overlay mittig über dem Bereich mit dem Fokus (Fenster oder Sessionliste) |
 | `selection.rs` | eigene Mausmarkierung im Fenster (wenn das Programm die Maus nicht selbst will oder mit Alt), Wort per Doppelklick, Text für die Zwischenablage (`arboard`) |
 | `mouse.rs` | Mausereignisse im xterm-Protokoll (SGR, UTF-8, klassisch) für Programme, die die Maus einschalten — Claude Code markiert und kopiert dann selbst |
 | `install.rs` | `install` / `uninstall`: Binary an festen Ort, Benutzer-PATH (Windows über PowerShell/Registry) |

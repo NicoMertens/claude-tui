@@ -59,7 +59,7 @@ claude-tui uninstall   # Programm und PATH-Eintrag entfernen (Einstellungen blei
 
 **Update-Prüfung:** Beim Start fragt claude-tui höchstens einmal am Tag im Hintergrund die GitHub-API
 nach dem neuesten Release (Zeitpunkt in `update-check.json` im Konfigurationsordner). Ist es neuer,
-zeigt die unterste Zeile der Sessionliste `vX.Y.Z available (u)`, und im Ctrl+A-Menü erscheint **`u` Update to vX.Y.Z**.
+zeigt die [Statusleiste](#aufbau) `↑ vX.Y.Z available · Ctrl+A u`, und im Ctrl+A-Menü erscheint **`u` Update to vX.Y.Z**.
 Das Update lädt die Binary für die eigene Plattform, vergleicht sie mit `sha256.sum` und ersetzt die
 laufende Datei; wirksam ab dem nächsten Start (die Fenster kommen über `state.json` zurück).
 Installiert wird nie ungefragt. `CLAUDE_TUI_NO_UPDATE_CHECK=1` schaltet die Prüfung ab.
@@ -82,6 +82,11 @@ sonst der letzte Prompt), Schnellwahl-Nummer (`#3`, falls vergeben, siehe
 [Schnellwahl](#schnellwahl-altzahl--ctrlzahl)), Fensternummer (`[1]`, falls sichtbar) und die Zeit seit der letzten
 Aktivität (`now`, `5m`, `3h`, `2d`); bei einer wartenden Session ist das die Wartezeit. Laufende Sessions ohne Fenster
 arbeiten im Hintergrund weiter. Die Liste aktualisiert sich alle 2 Sekunden.
+
+**Statusleiste:** Unten in der Sessionliste, heller hinterlegt, stehen Meldungen, solange es welche
+gibt: der Filter „nur aktive“, die Suche, markierte Sessions, ein verfügbares Update, die
+Verbindung zu [anderen Rechnern](#andere-rechner-remote) und kurze Hinweise. Das Menü öffnet
+`Ctrl+A` (in der Liste ohne eigenen Hinweis).
 
 **Einklappen:** Jeder Abschnitt lässt sich einklappen; dann steht nur noch seine Überschrift da
 (Verzeichnisse zeigen `▸` statt `▾`). Arbeitet oder wartet darin eine Session, steht ihr Zustandssymbol vor der
@@ -274,8 +279,7 @@ einfaches `Enter` an. Dort öffnet `0` das Fenster, `Ctrl+A` und danach `Esc` sc
 Das Menü erscheint als Box mit blauem Rand mittig über dem Bereich mit dem Fokus: über dem
 fokussierten Fenster bzw. über der Sessionliste. Ist das fokussierte Fenster zu klein für das Menü,
 weicht es auf die ganze Fensterfläche aus; über der Sessionliste wird es auf deren Breite begrenzt.
-Genauso erscheinen Fensterauswahl, Löschabfrage und Verzeichnisauswahl. Die unterste Zeile der
-Sessionliste erinnert mit `Ctrl+A Menu` daran, wie sich das Menü öffnet. Punkte per Taste oder mit
+Genauso erscheinen Fensterauswahl, Löschabfrage und Verzeichnisauswahl. Punkte per Taste oder mit
 `↑`/`↓` und `Enter` wählen, `Esc` oder erneut `Ctrl+A` schließt. Welche Punkte erscheinen, hängt
 vom Fokus ab:
 
@@ -301,7 +305,7 @@ vom Fokus ab:
 | `s` | Sessionliste aus- bzw. einblenden | Sessionliste aus- bzw. einblenden |
 | `i` | [nur aktive Sessions](#aufbau) zeigen („Show active sessions only“) bzw. wieder alle („Show all sessions“) | wie links |
 | `z` | — | ab 2 Fenstern: Fenster zoomen; gezoomt: Zoom aufheben |
-| `l` | [andere Rechner](#andere-rechner-remote): Rolle (aus, Server, Client), Port bzw. Server, gekoppelte Rechner | wie links |
+| `l` | [andere Rechner](#andere-rechner-remote): Server oder Client einrichten; läuft eins, Zustand, beenden, neu einrichten, Kopplungen entfernen | wie links |
 | `h` | [Hilfe](#hilfe) anzeigen | Hilfe anzeigen |
 | `q` | claude-tui beenden (alle Sessions enden; laufen noch welche, fragt es nach, Enter = Nein) | claude-tui beenden |
 
@@ -327,8 +331,8 @@ auch für `claude --resume` weg.
 **Mehrere Sessions löschen:**
 
 - **Markieren:** In der Sessionliste markiert bzw. entmarkiert `Leertaste` die gewählte Session (✓ vor
-  dem Titel) und springt zur nächsten; `Esc` hebt alle Markierungen auf. Die unterste Zeile der
-  Liste zeigt `· N marked`. Solange Sessions markiert sind, heißt `x` bei Fokus auf der Liste „Delete N
+  dem Titel) und springt zur nächsten; `Esc` hebt alle Markierungen auf. Die
+  [Statusleiste](#aufbau) zeigt `■ N marked`. Solange Sessions markiert sind, heißt `x` bei Fokus auf der Liste „Delete N
   marked“ und löscht alle markierten — laufende samt Fenster und Prozess, wie beim Einzellöschen.
 - **Nach Alter:** `o` („Delete sessions older than …“) bietet `d` 1 Tag, `w` 1 Woche, `m` 1 Monat.
   Maßgeblich ist die letzte Aktivität laut Protokoll (die Zeit in der Liste), über alle
@@ -537,17 +541,22 @@ claude-tui eine neue Session mit einem Auftrag, beide Sessions schicken sich Nac
 kopieren einzelne Dateien. Ein Rechner ist der **Server** und öffnet einen Port; ein oder mehrere
 **Clients** verbinden sich zu ihm. Aufträge vergibt nur der Server, die Clients führen aus.
 
-**Einrichten** (`Ctrl+A l`): `←`/`→` wählt die Rolle, `↓` führt zu Port (Server) bzw. Rechner und
-Port (Client, Vorgabe 7420), `Enter` übernimmt. Der Server braucht eine Freigabe des Ports in
-seiner Firewall. Beim ersten Verbinden eines Clients fragt der Server „Pair …?“ mit einem
-sechsstelligen Code, den der Client unten in seiner Sessionliste zeigt — stimmen beide überein,
-mit `y` bestätigen. Danach kennen sich beide dauerhaft; im selben Dialog lässt sich eine Kopplung
-wieder entfernen (Zeile wählen, `Entf`). Die Verbindung ist mit dem Noise-Protokoll verschlüsselt
+**Einrichten** (`Ctrl+A l`): Ist noch nichts eingerichtet, fragt der Dialog zuerst nach der Rolle
+(`s` Server, `c` Client). `Enter` führt zu den Details: beim Server der Port (Vorgabe 7420),
+beim Client Server-Name oder -Adresse und Port; `Enter` startet den Server bzw. verbindet, `Esc`
+führt zurück zur Rollenwahl. Der Server braucht eine Freigabe des Ports in seiner Firewall. Beim
+ersten Verbinden eines Clients fragt der Server „Pair …?“ mit einem sechsstelligen Code, den der
+Client unten in seiner Statusleiste zeigt — stimmen beide überein, mit `y` bestätigen.
+
+Läuft Server oder Client, zeigt `Ctrl+A l` Rolle, Port bzw. Server, den eigenen Namen und den
+Zustand, darunter `r` **Set up again …** (zurück zur Rollenwahl, die Werte sind vorbelegt) und
+`s` **Stop server** bzw. **Disconnect**. Ganz unten stehen die gekoppelten Rechner (beim Server
+mit online/offline und Zahl der Sessions); `Entf` hebt die gewählte Kopplung sofort auf. Die Verbindung ist mit dem Noise-Protokoll verschlüsselt
 und an die Schlüssel beider Rechner gebunden; ändert sich der Schlüssel des Servers, verbindet
 sich der Client nicht mehr, bis die Kopplung entfernt ist. Bricht die Verbindung ab, verbindet
 der Client sich selbst neu; Nachrichten gehen dabei nicht verloren.
 
-Unten in der Sessionliste steht der Zustand (`⇄ server on port 7420`, `⇄ connected to …`), beim
+In der Statusleiste steht der Zustand (`⇄ server on port 7420`, `⇄ connected to …`), beim
 Server darunter die Clients mit ● (verbunden) bzw. ○. In der Liste trägt eine Session mit
 ungelesenen Nachrichten ` ✉`, auf dem Client eine vom Server gestartete ` ⇆`.
 

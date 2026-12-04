@@ -1144,6 +1144,11 @@ impl App {
                     self.remote_picker = None;
                     self.apply_remote(choice);
                 }
+                RemoteOutcome::Stop => {
+                    self.remote_picker = None;
+                    self.stop_remote();
+                }
+                RemoteOutcome::Forget(key) => self.forget_peer(&key),
             }
             return Ok(());
         }

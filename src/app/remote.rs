@@ -565,21 +565,35 @@ impl App {
         ));
     }
 
-    pub(super) fn apply_remote(&mut self, choice: Choice) {
-        for key in &choice.forget {
-            match &self.remote.link {
-                Some(link) => link.forget(key),
-                None => {
-                    if let Some(dir) = paths::config_dir() {
-                        let mut peers = Peers::load_from(&dir);
-                        if peers.remove(key) {
-                            let _ = peers.save_to(&dir);
-                        }
+    /// Hebt die Kopplung mit einem Rechner auf (Schlüssel); eine offene Verbindung endet.
+    pub(super) fn forget_peer(&mut self, key: &str) {
+        match &self.remote.link {
+            Some(link) => link.forget(key),
+            None => {
+                if let Some(dir) = paths::config_dir() {
+                    let mut peers = Peers::load_from(&dir);
+                    if peers.remove(key) {
+                        let _ = peers.save_to(&dir);
                     }
                 }
             }
-            self.remote.nodes.remove(key);
         }
+        self.remote.nodes.remove(key);
+    }
+
+    /// Beendet Server bzw. Client; Port und Server bleiben fürs nächste Einrichten gespeichert.
+    pub(super) fn stop_remote(&mut self) {
+        let settings = &self.remote.settings;
+        let choice = Choice {
+            mode: Mode::Off,
+            port: settings.port,
+            host: settings.host.clone(),
+        };
+        self.apply_remote(choice);
+        self.flash_notice("remote off".to_string());
+    }
+
+    pub(super) fn apply_remote(&mut self, choice: Choice) {
         let settings = &mut self.remote.settings;
         let restart = settings.mode != choice.mode
             || (choice.mode != Mode::Off && settings.port != choice.port)
