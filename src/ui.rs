@@ -290,45 +290,19 @@ fn status_line(symbol: &str, color: Color, text: &str, width: usize) -> Line<'st
     ])
 }
 
-/// Höchstens so viele Rechner zeigt die Sessionliste unten an.
-const REMOTE_NODES_SHOWN: usize = 4;
-
-/// Verbindung zu anderen Rechnern unten in der Sessionliste: Rolle und Zustand, beim Server
-/// darunter die gekoppelten Rechner.
+/// Verbindung zu anderen Rechnern unten in der Sessionliste: Rolle und Zustand. Die Clients des
+/// Servers stehen als eigene Abschnitte in der Liste.
 fn remote_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let Some(summary) = app.remote.summary() else {
         return Vec::new();
     };
-    let mut lines = vec![Line::from(vec![
+    vec![Line::from(vec![
         Span::styled("⇄ ", Style::default().fg(theme::ACCENT)),
         Span::styled(
             head(&summary, width.saturating_sub(2)),
             Style::default().fg(theme::MUTED),
         ),
-    ])];
-    let nodes = app.remote_nodes();
-    for (name, online, sessions) in nodes.iter().take(REMOTE_NODES_SHOWN) {
-        let (dot, color, state) = if *online {
-            ("●", theme::TODO, format!("{sessions} sessions"))
-        } else {
-            ("○", theme::MUTED, "offline".to_string())
-        };
-        let text = format!("{name} · {state}");
-        lines.push(Line::from(vec![
-            Span::styled(format!("  {dot} "), Style::default().fg(color)),
-            Span::styled(
-                head(&text, width.saturating_sub(4)),
-                Style::default().fg(theme::MUTED),
-            ),
-        ]));
-    }
-    if nodes.len() > REMOTE_NODES_SHOWN {
-        lines.push(muted(&format!(
-            "  … {} more",
-            nodes.len() - REMOTE_NODES_SHOWN
-        )));
-    }
-    lines
+    ])]
 }
 
 /// Sessions in der (ggf. gefilterten) Liste.
@@ -572,7 +546,10 @@ fn heading_line(app: &App, group: &Group, width: usize) -> Line<'static> {
     // Teil).
     let (icon, label) = match &group.heading {
         Heading::Group(name) => (GROUP_ICON, head(name, room)),
-        Heading::Node(name) => (theme::ELSEWHERE.0, head(name, room)),
+        Heading::Node(name, online) => {
+            let state = if *online { "online" } else { "offline" };
+            (theme::ELSEWHERE.0, head(&format!("{name} · {state}"), room))
+        }
         Heading::Dir(cwd) => (
             if collapsed {
                 FOLDER_ICON

@@ -1879,8 +1879,7 @@ impl App {
             .map_or(0, |s| self.remote.unread([s.hook_id(), &s.claude_id]))
     }
 
-    /// Server: je Client ein Abschnitt mit seinen Sessions, für die Sessionliste. Rechner ohne
-    /// Sessions erscheinen nur, solange sie verbunden sind.
+    /// Server: je gekoppeltem Client ein Abschnitt mit seinen Sessions, verbunden oder nicht.
     pub(super) fn node_groups(&self) -> Vec<Group> {
         if self.remote.settings.mode != Mode::Server {
             return Vec::new();
@@ -1889,10 +1888,10 @@ impl App {
             .remote
             .nodes
             .values()
-            .filter(|n| n.online || !n.sessions.is_empty())
             .map(|node| {
                 list::node_group(
                     &node.name,
+                    node.online,
                     node.sessions
                         .iter()
                         .map(|s| (s.id.clone(), s.title.clone(), remote_status(&s.status))),

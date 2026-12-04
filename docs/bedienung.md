@@ -556,15 +556,13 @@ und an die Schlüssel beider Rechner gebunden; ändert sich der Schlüssel des S
 sich der Client nicht mehr, bis die Kopplung entfernt ist. Bricht die Verbindung ab, verbindet
 der Client sich selbst neu; Nachrichten gehen dabei nicht verloren.
 
-In der Statusleiste steht der Zustand (`⇄ server on port 7420`, `⇄ connected to …`), beim
-Server darunter die Clients mit ● (verbunden) bzw. ○. In der Liste trägt eine Session mit
+In der Statusleiste steht der Zustand (`⇄ server on port 7420`, `⇄ connected to …`). In der Liste trägt eine Session mit
 ungelesenen Nachrichten ` ✉`, auf dem Client eine vom Server gestartete ` ⇆`.
 
-Auf dem Server stehen unter den Verzeichnissen die Sessions der Clients, je Rechner ein Abschnitt
-(`⇄ <Rechner>`) mit Titel und Zustand; er lässt sich ein- und ausklappen wie die anderen. Diese
-Sessions laufen auf dem Client: `Enter` zeigt nur, wo und in welchem Verzeichnis, Öffnen,
-Markieren oder Umbenennen gibt es hier nicht. Einen verbundenen Rechner ohne Sessions zeigt die
-Liste mit leerem Abschnitt. Den Titel einer neuen Remote-Session bestimmt die auftraggebende
+Auf dem Server steht unter den Verzeichnissen jeder gekoppelte Client als eigener Abschnitt
+(`⇄ <Rechner> · online` bzw. `· offline`) mit Titel und Zustand seiner Sessions; er lässt sich ein-
+und ausklappen wie die anderen. Diese Sessions laufen auf dem Client: `Enter` zeigt nur, wo und in
+welchem Verzeichnis, Öffnen, Markieren oder Umbenennen gibt es hier nicht. Den Titel einer neuen Remote-Session bestimmt die auftraggebende
 Session (`title` bei `session_start`, angelehnt an ihren eigenen); claude-tui setzt ihn auf dem
 Client als eigenen Titel wie `Ctrl+A r`.
 

@@ -41,8 +41,9 @@ pub enum Heading {
     Group(String),
     /// Arbeitsverzeichnis der nicht gruppierten Sessions.
     Dir(PathBuf),
-    /// Client-Rechner mit seinen Sessions (nur auf dem Server, unter den Verzeichnissen).
-    Node(String),
+    /// Client-Rechner mit seinen Sessions (nur auf dem Server, unter den Verzeichnissen): Name und
+    /// ob er verbunden ist.
+    Node(String, bool),
 }
 
 impl Heading {
@@ -51,7 +52,7 @@ impl Heading {
         match self {
             Self::Group(name) => format!("group:{name}"),
             Self::Dir(path) => format!("dir:{}", dir_key(path).display()),
-            Self::Node(name) => format!("node:{name}"),
+            Self::Node(name, _) => format!("node:{name}"),
         }
     }
 }
@@ -163,10 +164,10 @@ pub fn build(
         let rank = |h: &Heading| match h {
             Heading::Group(_) => 0,
             Heading::Dir(_) => 1,
-            Heading::Node(_) => 2,
+            Heading::Node(..) => 2,
         };
         match (&a.heading, &b.heading) {
-            (Heading::Group(x), Heading::Group(y)) | (Heading::Node(x), Heading::Node(y)) => {
+            (Heading::Group(x), Heading::Group(y)) | (Heading::Node(x, _), Heading::Node(y, _)) => {
                 x.to_lowercase().cmp(&y.to_lowercase())
             }
             (Heading::Dir(x), Heading::Dir(y)) => dir_key(x).cmp(&dir_key(y)),
@@ -178,9 +179,13 @@ pub fn build(
 
 /// Abschnitt eines Client-Rechners mit seinen Sessions (`sessions`: Claude-ID, Titel, Zustand) —
 /// gehört unter die Verzeichnisse, also ans Ende der Liste.
-pub fn node_group(name: &str, sessions: impl Iterator<Item = (String, String, Status)>) -> Group {
+pub fn node_group(
+    name: &str,
+    online: bool,
+    sessions: impl Iterator<Item = (String, String, Status)>,
+) -> Group {
     Group {
-        heading: Heading::Node(name.to_string()),
+        heading: Heading::Node(name.to_string(), online),
         entries: sessions
             .map(|(id, title, status)| Entry {
                 claude_id: format!("{name}/{id}"),
@@ -253,7 +258,7 @@ pub fn rows<'a>(
 /// Kleinschreibung — im Titel, im Gruppennamen bzw. Verzeichnis oder in der Claude-ID vorkommen.
 pub fn matches(group: &Group, entry: &Entry, query: &str) -> bool {
     let heading = match &group.heading {
-        Heading::Group(name) | Heading::Node(name) => name.clone(),
+        Heading::Group(name) | Heading::Node(name, _) => name.clone(),
         Heading::Dir(path) => path.display().to_string(),
     };
     let text = format!("{} {heading} {}", entry.title, entry.claude_id).to_lowercase();
@@ -307,6 +312,7 @@ mod tests {
         let mut groups = [
             node_group(
                 "vm",
+                true,
                 [("abc".to_string(), "Tests".to_string(), Status::Working)].into_iter(),
             ),
             Group {
@@ -321,10 +327,10 @@ mod tests {
         let rank = |h: &Heading| match h {
             Heading::Group(_) => 0,
             Heading::Dir(_) => 1,
-            Heading::Node(_) => 2,
+            Heading::Node(..) => 2,
         };
         groups.sort_by_key(|g| rank(&g.heading));
-        assert!(matches!(groups[2].heading, Heading::Node(_)));
+        assert!(matches!(groups[2].heading, Heading::Node(..)));
         let entry = &groups[2].entries[0];
         assert_eq!(entry.claude_id, "vm/abc");
         assert_eq!(entry.remote, Some(Status::Working));
