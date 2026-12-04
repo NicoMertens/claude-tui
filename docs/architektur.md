@@ -281,7 +281,12 @@ Bedienung siehe [Bedienung](bedienung.md#andere-rechner-remote). Ablauf:
    merkt sich die auftraggebende Session (`origin`) und stellt den Auftrag als erste Nachricht zu.
 4. **Nachrichten:** `Deliver` geht als `Reliable` (quittiert, bei Abbruch erneut gesendet). Beim
    Empfänger landet sie im Postfach der Session; eingetippt wird sie, wenn der Hook die Session als
-   fertig meldet und seit 3 s keine Taste kam (Text einfügen, `Enter` 400 ms später). Die
+   fertig meldet und seit 3 s keine Taste kam (Text einfügen, `Enter` 400 ms später). Über
+   `wait_message` oder `inbox` herausgegebene Nachrichten bleiben vorgemerkt, bis der MCP-Server
+   ihren Empfang mit `ack` bestätigt — erst nachdem die Antwort bei Claude Code ist und nur, wenn
+   der Aufruf nicht abgebrochen wurde; ohne Bestätigung kommen sie nach 30 s zurück ins Postfach.
+   Bricht die lokale Verbindung ab (Windows meldet dann z. B. `os error 10054`), wiederholt der
+   MCP-Server Warten und Nachfragen einige Male, statt den Aufruf scheitern zu lassen. Die
    Sessionliste des Clients geht als `Data` (ohne Quittung) bei jeder Änderung und in festen Abständen an den Server.
 5. **Dateien:** `FilePut`/`FileGet`, dann `FileOpen`, `FileChunk` …, `FileClose` mit der
    SHA-256 (die Quelle liest die Datei so nur einmal); die Teilstücke gehen als `Data` mit

@@ -55,6 +55,8 @@ const SESSIONS_INTERVAL: Duration = Duration::from_secs(30);
 const WAIT_MAX: u64 = 25;
 /// Unbeantwortete Aufträge (Start, Datei) verfallen danach.
 const PENDING_MAX: Duration = Duration::from_secs(2 * 60 * 60);
+/// Herausgegebene Nachrichten ohne Empfangsbestätigung kommen danach zurück ins Postfach.
+const HANDED_MAX: Duration = Duration::from_secs(30);
 
 /// So viele Einträge gehen je Nachricht einer Ordnerliste bzw. Löschliste.
 const ENTRIES_PER_MESSAGE: usize = 1000;
@@ -126,6 +128,14 @@ struct Transfer {
     file: Option<Incoming>,
 }
 
+/// Per `wait_message` oder `inbox` herausgegebene Nachrichten, bis ihr Empfang bestätigt ist.
+struct Handed {
+    /// Postfach, in das sie ohne Bestätigung zurückkommen.
+    key: String,
+    messages: Vec<Message>,
+    since: Instant,
+}
+
 struct Waiter {
     session: String,
     reply: Sender<Value>,
@@ -145,6 +155,7 @@ pub struct RemoteState {
     inbox: BTreeMap<String, VecDeque<Message>>,
     origins: BTreeMap<String, Origin>,
     waiters: Vec<Waiter>,
+    handed: HashMap<u64, Handed>,
     next_req: u64,
     pending: HashMap<u64, (Op, Instant)>,
     /// Ergebnisse offener Aufträge, bis `poll` sie abholt.
@@ -182,6 +193,7 @@ impl RemoteState {
             inbox: saved.inbox,
             origins: saved.origins,
             waiters: Vec::new(),
+            handed: HashMap::new(),
             next_req: 0,
             pending: HashMap::new(),
             results: HashMap::new(),
@@ -200,8 +212,16 @@ impl RemoteState {
         let Some(dir) = paths::config_dir() else {
             return;
         };
+        // Noch nicht bestätigte Nachrichten gelten nach einem Neustart als ungelesen.
+        let mut inbox = self.inbox.clone();
+        for handed in self.handed.values() {
+            let queue = inbox.entry(handed.key.clone()).or_default();
+            for message in handed.messages.iter().rev() {
+                queue.push_front(message.clone());
+            }
+        }
         let saved = Saved {
-            inbox: self.inbox.clone(),
+            inbox,
             origins: self.origins.clone(),
         };
         if let Ok(text) = serde_json::to_string(&saved) {
@@ -579,6 +599,7 @@ impl App {
         self.remote
             .pending
             .retain(|_, (_, since)| since.elapsed() < PENDING_MAX);
+        changed |= self.requeue_unconfirmed();
         changed |= self.deliver_inbox();
         self.report_sessions();
         if self.menu.is_none() && self.remote_picker.is_none() {
@@ -1306,16 +1327,18 @@ impl App {
                 .and_then(|id| self.keys_of(id))
                 .unwrap_or_else(|| [waiter.session.clone(), waiter.session.clone()]);
             match self.take_messages(&keys) {
-                Some(text) => {
-                    let _ = waiter.reply.send(api::ok(text));
+                Some(answer) => {
+                    let _ = waiter.reply.send(answer);
                 }
                 None => self.remote.waiters.push(waiter),
             }
         }
     }
 
-    /// Alle wartenden Nachrichten einer Session als Text; `None`, wenn keine da sind.
-    fn take_messages(&mut self, keys: &[String; 2]) -> Option<String> {
+    /// Alle wartenden Nachrichten einer Session als Antwort; `None`, wenn keine da sind. Sie
+    /// bleiben vorgemerkt, bis der MCP-Server den Empfang mit `ack` bestätigt — kommt die Antwort
+    /// nicht an (Verbindung weg, Aufruf abgebrochen), stellt `remote_tick` sie erneut zu.
+    fn take_messages(&mut self, keys: &[String; 2]) -> Option<Value> {
         let mut messages = Vec::new();
         for key in keys {
             if let Some(queue) = self.remote.inbox.remove(key) {
@@ -1325,19 +1348,55 @@ impl App {
         if messages.is_empty() {
             return None;
         }
-        self.remote.save();
         let text = messages
-            .into_iter()
+            .iter()
             .map(|m| {
                 if m.from.is_empty() {
-                    m.text
+                    m.text.clone()
                 } else {
                     format!("[from {}]\n{}", m.from, m.text)
                 }
             })
             .collect::<Vec<_>>()
             .join("\n\n");
-        Some(text)
+        let delivery = self.remote.next_req();
+        self.remote.handed.insert(
+            delivery,
+            Handed {
+                key: keys[0].clone(),
+                messages,
+                since: Instant::now(),
+            },
+        );
+        self.remote.save();
+        let mut answer = api::ok(text);
+        answer["delivery"] = json!(delivery);
+        Some(answer)
+    }
+
+    /// Herausgegebene Nachrichten ohne Empfangsbestätigung wieder vorn ins Postfach.
+    fn requeue_unconfirmed(&mut self) -> bool {
+        let expired: Vec<u64> = self
+            .remote
+            .handed
+            .iter()
+            .filter(|(_, h)| h.since.elapsed() >= HANDED_MAX)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &expired {
+            if let Some(handed) = self.remote.handed.remove(id) {
+                let queue = self.remote.inbox.entry(handed.key).or_default();
+                for message in handed.messages.into_iter().rev() {
+                    queue.push_front(message);
+                }
+            }
+        }
+        if expired.is_empty() {
+            return false;
+        }
+        self.remote.save();
+        self.answer_waiters();
+        true
     }
 
     // ── Werkzeugaufrufe der Sessions dieses Rechners ──────────────────────────────────────────
@@ -1362,9 +1421,20 @@ impl App {
             let _ = reply.send(json!({ "tools": tools(mode, has_origin) }));
             return;
         }
+        if tool == "ack" {
+            let delivery = args.get("delivery").and_then(Value::as_u64);
+            if delivery
+                .and_then(|d| self.remote.handed.remove(&d))
+                .is_some()
+            {
+                self.remote.save();
+            }
+            let _ = reply.send(api::ok("ok"));
+            return;
+        }
         if tool == "wait_message" {
-            if let Some(text) = self.take_messages(&keys) {
-                let _ = reply.send(api::ok(text));
+            if let Some(answer) = self.take_messages(&keys) {
+                let _ = reply.send(answer);
                 return;
             }
             let secs = args
@@ -1406,10 +1476,9 @@ impl App {
                 }
                 Err("unknown or expired operation".to_string())
             }
-            "inbox" => Ok(api::ok(
-                self.take_messages(keys)
-                    .unwrap_or_else(|| "No messages.".to_string()),
-            )),
+            "inbox" => Ok(self
+                .take_messages(keys)
+                .unwrap_or_else(|| api::ok("No messages."))),
             _ if mode == Mode::Server => self.server_tool(tool, args, keys, caller),
             _ if mode == Mode::Client && has_origin => self.client_tool(tool, args, keys, caller),
             _ => Err("this session was not started from a claude-tui server".to_string()),

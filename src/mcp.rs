@@ -33,6 +33,8 @@ const WAIT_MAX: u64 = 3600;
 const PENDING_MAX: Duration = Duration::from_secs(3600);
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(90);
+/// So oft wiederholt [`call_retrying`] einen Aufruf, dessen lokale Verbindung abbrach.
+const TRANSPORT_RETRIES: u32 = 5;
 
 const INSTRUCTIONS: &str = "Tools to work with Claude Code sessions on other machines through \
 claude-tui. On the server machine: list client machines (nodes), start a session there with \
@@ -79,7 +81,9 @@ pub fn run() {
                     }),
                 );
             }
-            ("ping", Some(id)) => respond(&out, &id, json!({})),
+            ("ping", Some(id)) => {
+                respond(&out, &id, json!({}));
+            }
             ("tools/list", Some(id)) => {
                 let tools = call("tools", &json!({}))
                     .get("tools")
@@ -93,9 +97,16 @@ pub fn run() {
                 let out = Arc::clone(&out);
                 let cancelled = Arc::clone(&cancelled);
                 thread::spawn(move || {
-                    let result = call_tool(&params, &out, &flag);
+                    let (result, delivery) = call_tool(&params, &out, &flag);
                     lock(&cancelled).remove(&id.to_string());
-                    respond(&out, &id, result);
+                    // Nachrichten erst bestätigen, wenn die Antwort bei Claude Code ist; ein
+                    // abgebrochener Aufruf liest sie nicht mehr — dann kommen sie wieder.
+                    let answered = respond(&out, &id, result);
+                    if let Some(delivery) =
+                        delivery.filter(|_| answered && !flag.load(Ordering::SeqCst))
+                    {
+                        call("ack", &json!({ "delivery": delivery }));
+                    }
                 });
             }
             ("notifications/cancelled", None) => {
@@ -105,14 +116,16 @@ pub fn run() {
                     }
                 }
             }
-            (_, Some(id)) => send(
-                &out,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": { "code": -32601, "message": "method not found" },
-                }),
-            ),
+            (_, Some(id)) => {
+                send(
+                    &out,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32601, "message": "method not found" },
+                    }),
+                );
+            }
             (_, None) => {}
         }
     }
@@ -122,21 +135,36 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn send(out: &Out, message: &Value) {
+/// Schreibt eine Nachricht an Claude Code; `false`, wenn das nicht ging.
+fn send(out: &Out, message: &Value) -> bool {
     let mut out = lock(out);
-    let _ = writeln!(out, "{message}");
-    let _ = out.flush();
+    writeln!(out, "{message}").is_ok() && out.flush().is_ok()
 }
 
-fn respond(out: &Out, id: &Value, result: Value) {
+fn respond(out: &Out, id: &Value, result: Value) -> bool {
     send(
         out,
         &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-    );
+    )
 }
 
-/// Führt ein Werkzeug aus und baut das MCP-Ergebnis.
-fn call_tool(params: &Value, out: &Out, cancelled: &AtomicBool) -> Value {
+/// Ein Aufruf an claude-tui, bei gestörter lokaler Verbindung einige Male wiederholt. Nur für
+/// Aufrufe, die eine Wiederholung verträgt (Warten, Nachfragen).
+fn call_retrying(tool: &str, args: &Value) -> Value {
+    let mut tries = 0;
+    loop {
+        let answer = call(tool, args);
+        if answer.get("transport").is_none() || tries >= TRANSPORT_RETRIES {
+            return answer;
+        }
+        tries += 1;
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// Führt ein Werkzeug aus und baut das MCP-Ergebnis; dazu die Nummer herausgegebener Nachrichten,
+/// deren Empfang zu bestätigen ist.
+fn call_tool(params: &Value, out: &Out, cancelled: &AtomicBool) -> (Value, Option<u64>) {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -152,7 +180,7 @@ fn call_tool(params: &Value, out: &Out, cancelled: &AtomicBool) -> Value {
         .cloned();
     let progress = |done: u64| {
         if let Some(token) = &token {
-            send(
+            let _ = send(
                 out,
                 &json!({
                     "jsonrpc": "2.0",
@@ -174,11 +202,12 @@ fn call_tool(params: &Value, out: &Out, cancelled: &AtomicBool) -> Value {
             }
             thread::sleep(POLL_INTERVAL);
             progress(started.elapsed().as_secs());
-            answer = call("poll", &json!({ "id": id }));
+            answer = call_retrying("poll", &json!({ "id": id }));
         }
         answer
     };
-    result_of(&answer)
+    let delivery = answer.get("delivery").and_then(Value::as_u64);
+    (result_of(&answer), delivery)
 }
 
 fn wait_message(args: &Value, cancelled: &AtomicBool, progress: impl Fn(u64)) -> Value {
@@ -193,7 +222,7 @@ fn wait_message(args: &Value, cancelled: &AtomicBool, progress: impl Fn(u64)) ->
         if left == 0 || cancelled.load(Ordering::SeqCst) {
             return json!({ "text": "No message arrived." });
         }
-        let answer = call(
+        let answer = call_retrying(
             "wait_message",
             &json!({ "timeout_seconds": left.min(WAIT_SLICE) }),
         );
@@ -224,7 +253,8 @@ fn result_of(answer: &Value) -> Value {
 fn call(tool: &str, args: &Value) -> Value {
     match post(tool, args) {
         Ok(answer) => answer,
-        Err(error) => json!({ "error": error }),
+        // Kennzeichen für `call_retrying`: die lokale Verbindung, nicht claude-tui, schlug fehl.
+        Err(error) => json!({ "error": error, "transport": true }),
     }
 }
 
