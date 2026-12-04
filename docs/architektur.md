@@ -56,9 +56,9 @@ ratatui 0.29 (exakt 0.2.0) ausschließt — daher ratatui 0.30.
 | `mcp.rs` | `claude-tui mcp`: MCP-Server über stdin/stdout, den Claude Code je Session startet; reicht Werkzeugliste und Aufrufe per HTTP an die laufende claude-tui weiter, zerlegt `wait_message` in Abschnitte von 20 s und fragt Aufrufe mit `pending` über `poll` nach (mit Fortschrittsmeldungen, damit Claude Code lange Aufrufe nicht abbricht) |
 | `remote/config.rs` | `remote.json` (Rolle, Port, Server, Name, erlaubte Verzeichnisse, Höchstzahl Sessions), eigener Schlüssel (`remote-key.json`), gekoppelte Rechner (`remote-peers.json`), Kopplungscode |
 | `remote/wire.rs` | Noise-Handshake `XX_25519_ChaChaPoly_SHA256` über TCP, Rahmen mit Längenpräfix; eine Nachricht darf mehrere Noise-Rahmen umfassen (bis 4 MiB) |
-| `remote/proto.rs` | Nachrichten zwischen Server und Client (JSON): Hello, Kopplung, `Reliable` mit Quittung, `Data` ohne; Inhalte Start, Nachricht, Stop, Sessionliste, Dateien |
+| `remote/proto.rs` | Nachrichten zwischen Server und Client (JSON): Hello, Kopplung, `Reliable` mit Quittung, `Data` ohne; Inhalte Start, Nachricht, Stop, Sessionliste, Dateien, Ordnerabgleich; Dateistücke binär |
 | `remote/link.rs` | Verbindungen: Server nimmt an und fragt bei Unbekannten nach der Kopplung, Client verbindet sich mit wachsendem Abstand neu; Ping alle 20 s; Warteschlange `remote-outbox.json` für quittierte Nachrichten, Doppeltes wird verworfen |
-| `remote/files.rs` | Dateien in Teilstücken von 256 KiB (Base64): Pfade der Gegenseite auf den Arbeitsordner beschränken, in eine Teil-Datei schreiben und erst nach Prüfung von Größe und SHA-256 umbenennen |
+| `remote/files.rs` | Dateien in Teilstücken von 256 KiB: Pfade der Gegenseite auf den Arbeitsordner beschränken, in eine Teil-Datei schreiben und erst nach Prüfung von Größe und SHA-256 umbenennen; Ordnerabgleich (Liste, Ausschlüsse, Vergleich, Ziel mit Ergebnis) |
 | `remote/api.rs` | Brücke vom HTTP-Thread zur App: Aufruf in einen Kanal, Antwort abwarten (höchstens 60 s) |
 | `app/remote.rs` | Remote-Zustand der App: Werkzeuge je Rolle ausführen, Sessions auf dem Client starten, Nachrichten in `remote-state.json` puffern und in die fertige Session eintippen, Sessionliste an den Server melden, Kopplungsabfrage |
 | `remotepick.rs` | Dialog `Ctrl+A l` in Ansichten: Rolle wählen, Details (Port bzw. Server und Port), bei laufender Verbindung Status mit Beenden, Neu-Einrichten und Entfernen gekoppelter Rechner |
@@ -283,9 +283,24 @@ Bedienung siehe [Bedienung](bedienung.md#andere-rechner-remote). Ablauf:
    Empfänger landet sie im Postfach der Session; eingetippt wird sie, wenn der Hook die Session als
    fertig meldet und seit 3 s keine Taste kam (Text einfügen, `Enter` 400 ms später). Die
    Sessionliste des Clients geht als `Data` (ohne Quittung) bei jeder Änderung und in festen Abständen an den Server.
-5. **Dateien:** `FilePut`/`FileGet`, dann `FileOpen`, `FileChunk` …, `FileClose`; die Teilstücke
-   gehen als `Data` mit Gegendruck (höchstens 16 unterwegs), das Ergebnis meldet `FileResult`.
-   Lange Aufrufe beantwortet die App mit `pending`, der MCP-Server fragt mit `poll` nach.
+5. **Dateien:** `FilePut`/`FileGet`, dann `FileOpen`, `FileChunk` …, `FileClose` mit der
+   SHA-256 (die Quelle liest die Datei so nur einmal); die Teilstücke gehen als `Data` mit
+   Gegendruck (höchstens 16 unterwegs), das Ergebnis meldet `FileResult`. `FileChunk` ist als
+   einzige Nachricht binär (Kennbyte `1`, `req`, `reply`, rohe Bytes) — JSON beginnt nie mit
+   diesem Byte, Base64 kostete ein Drittel mehr. Lange Aufrufe beantwortet die App mit `pending`,
+   der MCP-Server fragt mit `poll` nach.
+6. **Ordnerabgleich:** Das Ziel schickt seine Dateiliste (`DirEntries`, Pfad, Größe,
+   Änderungszeit, je 1000 Einträge) — bei `dir_put` die Gegenseite auf `DirPut` hin, bei `dir_get`
+   der Auftraggeber gleich nach `DirGet`. Die Quelle vergleicht (`files::plan`: gleich heißt gleiche
+   Größe und Änderungszeit, Pfade ohne Groß-/Kleinschreibung), schickt jede abweichende Datei als
+   `FileOpen` mit Pfad und Änderungszeit …, `FileClose`, dann die Löschliste (`DirRemove`, nur mit
+   `delete`, ohne Ausgeschlossenes) und `DirEnd` mit ihrer Zusammenfassung. Das Ziel übernimmt die
+   Änderungszeit, so gilt die Datei beim nächsten Abgleich als gleich, und ein abgebrochener
+   Abgleich setzt beim nächsten Aufruf fort. Fehler einzelner Dateien beenden den Abgleich nicht,
+   sie stehen im Ergebnis.
+
+Die Kennung im Handshake (`claude-tui remote 2`) bindet beide Seiten an dieselbe Fassung des
+Protokolls: Verschiedene Fassungen scheitern schon beim Verbinden statt mittendrin.
 
 Unter Windows gelten Lese- und Schreibgrenzen eines Sockets nur für das Handle, an dem sie gesetzt
 werden, nicht für dessen Klone — Leser und Schreiber setzen ihre Grenzen deshalb selbst

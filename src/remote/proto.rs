@@ -4,8 +4,16 @@
 //! antwortet er `Pending` mit dem Kopplungscode und wartet auf die Bestätigung des Nutzers; danach
 //! (und bei bekannten Clients sofort) `Welcome`. Erst dann gehen `Reliable` und `Data` hin und her.
 //! `Reliable` wird quittiert (`Ack`) und nach einem Abbruch erneut geschickt, `Data` nicht.
+//!
+//! Ausnahme vom JSON: Dateistücke (`Data` mit `FileChunk`) gehen binär — ein Kennbyte, `req`,
+//! `reply`, dann die rohen Bytes. JSON beginnt nie mit diesem Byte.
 
 use serde::{Deserialize, Serialize};
+
+/// Erstes Byte einer binären Nachricht mit einem Dateistück.
+const CHUNK_TAG: u8 = 1;
+/// Kennbyte, `req` (8 Bytes), `reply` (1 Byte).
+const CHUNK_HEADER: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -63,13 +71,9 @@ pub enum Body {
         text: String,
     },
     /// Server an Client: Session beenden.
-    Stop {
-        session: String,
-    },
+    Stop { session: String },
     /// Client an Server: laufende Sessions des Clients (vollständige Liste).
-    Sessions {
-        sessions: Vec<RemoteSession>,
-    },
+    Sessions { sessions: Vec<RemoteSession> },
     /// Datei schreiben: `path` relativ zum Arbeitsordner von `session`; der Inhalt folgt als
     /// `FileOpen`, `FileChunk` …, `FileClose` mit demselben `req`.
     FilePut {
@@ -84,23 +88,65 @@ pub enum Body {
         session: String,
         path: String,
     },
-    /// Beginn des Inhalts. `reply`: Antwort auf ein eigenes `FileGet` (dann ist `req` die eigene
-    /// Nummer), sonst Inhalt zu einem `FilePut` der Gegenseite (deren Nummer).
+    /// Ordner abgleichen, Ziel hier bei der Gegenseite: sie antwortet mit ihrer Liste
+    /// (`DirEntries`), danach kommen nur fehlende und geänderte Dateien.
+    DirPut {
+        req: u64,
+        session: String,
+        path: String,
+    },
+    /// Ordner abgleichen, Quelle bei der Gegenseite: die eigene Liste folgt als `DirEntries`,
+    /// danach schickt die Gegenseite, was fehlt oder sich unterscheidet.
+    DirGet {
+        req: u64,
+        session: String,
+        path: String,
+        exclude: Vec<String>,
+        delete: bool,
+    },
+    /// Dateien des Zielordners (in Teilen; `last` beim letzten).
+    DirEntries {
+        req: u64,
+        reply: bool,
+        entries: Vec<DirEntry>,
+        last: bool,
+    },
+    /// Quelle an Ziel: diese Dateien gibt es in der Quelle nicht (mehr) — löschen.
+    DirRemove {
+        req: u64,
+        reply: bool,
+        paths: Vec<String>,
+    },
+    /// Quelle an Ziel: Abgleich fertig (oder abgebrochen mit `error`); `summary` für das Ergebnis.
+    DirEnd {
+        req: u64,
+        reply: bool,
+        error: Option<String>,
+        summary: String,
+    },
+    /// Beginn des Inhalts. `reply`: Antwort auf einen eigenen Auftrag (dann ist `req` die eigene
+    /// Nummer), sonst Inhalt zu einem Auftrag der Gegenseite (deren Nummer). `path`: Datei
+    /// innerhalb eines Ordnerabgleichs, `mtime` (ms seit 1970) übernimmt das Ziel.
     FileOpen {
         req: u64,
         reply: bool,
+        path: Option<String>,
         size: u64,
-        sha256: String,
+        mtime: Option<u64>,
     },
-    /// Teilstück, Base64.
+    /// Teilstück; geht binär (siehe oben).
     FileChunk {
         req: u64,
         reply: bool,
-        data: String,
+        data: Vec<u8>,
     },
+    /// Ende des Inhalts mit seiner Prüfsumme; `error`, wenn die Quelle mittendrin nicht weiterlesen
+    /// konnte (das Ziel verwirft die Datei dann).
     FileClose {
         req: u64,
         reply: bool,
+        sha256: String,
+        error: Option<String>,
     },
     /// Ergebnis einer Dateiübertragung für den, der sie angestoßen hat.
     FileResult {
@@ -108,6 +154,16 @@ pub enum Body {
         error: Option<String>,
         detail: String,
     },
+}
+
+/// Datei in einem Ordner, wie ein Abgleich sie vergleicht.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirEntry {
+    /// Relativ zum Ordner, mit `/` getrennt.
+    pub path: String,
+    pub size: u64,
+    /// Änderungszeit in ms seit 1970.
+    pub mtime: u64,
 }
 
 /// Eine laufende Session auf einem Client, wie der Server sie anzeigt.
@@ -124,11 +180,35 @@ pub struct RemoteSession {
 }
 
 pub fn encode(frame: &Frame) -> Vec<u8> {
+    if let Frame::Data {
+        body: Body::FileChunk { req, reply, data },
+    } = frame
+    {
+        let mut bytes = Vec::with_capacity(CHUNK_HEADER + data.len());
+        bytes.push(CHUNK_TAG);
+        bytes.extend_from_slice(&req.to_be_bytes());
+        bytes.push(u8::from(*reply));
+        bytes.extend_from_slice(data);
+        return bytes;
+    }
     // Alle Felder sind Strings, Zahlen und Listen davon: das Serialisieren kann nicht scheitern.
     serde_json::to_vec(frame).unwrap_or_default()
 }
 
 pub fn decode(bytes: &[u8]) -> Option<Frame> {
+    if bytes.first() == Some(&CHUNK_TAG) {
+        if bytes.len() < CHUNK_HEADER {
+            return None;
+        }
+        let req = u64::from_be_bytes(bytes[1..9].try_into().ok()?);
+        return Some(Frame::Data {
+            body: Body::FileChunk {
+                req,
+                reply: bytes[9] != 0,
+                data: bytes[CHUNK_HEADER..].to_vec(),
+            },
+        });
+    }
     serde_json::from_slice(bytes).ok()
 }
 
@@ -168,5 +248,21 @@ mod tests {
             assert_eq!(decode(&encode(&frame)), Some(frame));
         }
         assert_eq!(decode(b"{\"t\":\"unknown\"}"), None);
+    }
+
+    #[test]
+    fn file_chunks_go_binary() {
+        let data: Vec<u8> = (0..=255u8).collect();
+        let frame = Frame::Data {
+            body: Body::FileChunk {
+                req: 0x0102_0304_0506_0708,
+                reply: true,
+                data: data.clone(),
+            },
+        };
+        let bytes = encode(&frame);
+        assert_eq!(bytes.len(), CHUNK_HEADER + data.len(), "ohne Aufschlag");
+        assert_eq!(decode(&bytes), Some(frame));
+        assert_eq!(decode(&[CHUNK_TAG, 0, 0]), None);
     }
 }

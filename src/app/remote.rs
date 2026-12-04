@@ -25,6 +25,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use super::{App, Launch};
 use crate::{
@@ -32,10 +33,10 @@ use crate::{
     paths,
     remote::{
         api::{self, Call},
-        config::{Identity, Peers},
-        files::{self, Incoming},
+        config::{self, Identity, Peers},
+        files::{self, DirTarget, Incoming},
         link::{ClientState, Event, Link},
-        proto::{Body, RemoteSession},
+        proto::{Body, DirEntry, RemoteSession},
         Mode, Settings,
     },
     remotepick::{Choice, RemotePicker},
@@ -55,8 +56,23 @@ const WAIT_MAX: u64 = 25;
 /// Unbeantwortete Aufträge (Start, Datei) verfallen danach.
 const PENDING_MAX: Duration = Duration::from_secs(2 * 60 * 60);
 
+/// So viele Einträge gehen je Nachricht einer Ordnerliste bzw. Löschliste.
+const ENTRIES_PER_MESSAGE: usize = 1000;
+
 /// Ergebnis eines Datei-Threads: Auftragsnummer und Antwort.
 type Finished = (u64, Value);
+
+/// Ordnerabgleich: Gegenstelle, Auftragsnummer und ob es die eigene ist (dieser Rechner hat ihn
+/// angestoßen). Eingehende Nachrichten mit `reply` gehören zu eigenen Nummern.
+type DirKey = (String, u64, bool);
+
+/// Quelle eines Ordnerabgleichs: sammelt die Liste des Ziels, dann schickt ein Thread den Rest.
+struct DirSource {
+    root: PathBuf,
+    exclude: Vec<String>,
+    delete: bool,
+    entries: Vec<DirEntry>,
+}
 
 /// Ein Rechner, wie der Server ihn kennt.
 #[derive(Clone, Debug)]
@@ -139,6 +155,10 @@ pub struct RemoteState {
     put_targets: HashMap<(String, u64), Transfer>,
     /// Dateien, die dieser Rechner angefordert hat: eigene Nummer.
     get_transfers: HashMap<u64, Transfer>,
+    /// Ordnerabgleiche, deren Quelle dieser Rechner ist, bis die Liste des Ziels vollständig ist.
+    dir_sources: HashMap<DirKey, DirSource>,
+    /// Ordnerabgleiche, deren Ziel dieser Rechner ist.
+    dir_targets: HashMap<DirKey, DirTarget>,
     /// Sessions, denen nach dem eingefügten Text noch das Enter fehlt.
     enter_due: Vec<(SessionId, Instant)>,
     last_sessions: Option<(Vec<RemoteSession>, Instant)>,
@@ -168,6 +188,8 @@ impl RemoteState {
             finished: mpsc::channel(),
             put_targets: HashMap::new(),
             get_transfers: HashMap::new(),
+            dir_sources: HashMap::new(),
+            dir_targets: HashMap::new(),
             enter_due: Vec::new(),
             last_sessions: None,
             error: None,
@@ -277,6 +299,27 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     })
 }
 
+/// Gemeinsamer Teil der Beschreibung von `dir_put` und `dir_get`.
+const DIR_SYNC: &str = "Only files that are missing or differ in size or modification time are \
+     copied, so calling it again after an interruption or a failure continues where it stopped. \
+     exclude: name patterns to skip, e.g. [\"bin\", \"obj\", \"*.pdb\"] (* and ?; a pattern with / \
+     matches the path from the directory). delete: also remove files in the receiving directory \
+     that the sending one does not have (excluded ones stay). Files up to 1 GiB each.";
+
+fn dir_properties(with_target: bool) -> Value {
+    let text = json!({ "type": "string" });
+    let mut properties = json!({
+        "local_path": text,
+        "remote_path": text,
+        "exclude": { "type": "array", "items": { "type": "string" } },
+        "delete": { "type": "boolean" },
+    });
+    if with_target {
+        properties["target"] = text;
+    }
+    properties
+}
+
 /// Werkzeuge der Session: auf dem Server alle, auf dem Client nur für vom Server gestartete
 /// Sessions die Rückrichtung zur auftraggebenden Session.
 fn tools(mode: Mode, has_origin: bool) -> Value {
@@ -354,6 +397,28 @@ fn tools(mode: Mode, has_origin: bool) -> Value {
                 }),
                 &["target", "remote_path", "local_path"],
             ),
+            tool(
+                "dir_put",
+                &format!(
+                    "Bring a directory on the target session's machine (remote_path, relative to \
+                     its directory; created if missing) up to date with a directory on this \
+                     machine (local_path, absolute or relative to this session's directory). {}",
+                    DIR_SYNC
+                ),
+                dir_properties(true),
+                &["target", "local_path", "remote_path"],
+            ),
+            tool(
+                "dir_get",
+                &format!(
+                    "Bring a directory on this machine (local_path, absolute or relative to this \
+                     session's directory; created if missing) up to date with a directory on the \
+                     target session's machine (remote_path, relative to its directory). {}",
+                    DIR_SYNC
+                ),
+                dir_properties(true),
+                &["target", "remote_path", "local_path"],
+            ),
         ]),
         Mode::Client if has_origin => json!([
             tool(
@@ -382,6 +447,28 @@ fn tools(mode: Mode, has_origin: bool) -> Value {
                 json!({
                     "remote_path": text, "local_path": text, "overwrite": { "type": "boolean" },
                 }),
+                &["remote_path", "local_path"],
+            ),
+            tool(
+                "dir_put",
+                &format!(
+                    "Bring a directory on the origin session's machine (remote_path, relative to \
+                     its directory; created if missing) up to date with a directory on this \
+                     machine (local_path, absolute or relative to this session's directory). {}",
+                    DIR_SYNC
+                ),
+                dir_properties(false),
+                &["local_path", "remote_path"],
+            ),
+            tool(
+                "dir_get",
+                &format!(
+                    "Bring a directory on this machine (local_path, absolute or relative to this \
+                     session's directory; created if missing) up to date with a directory on the \
+                     origin session's machine (remote_path, relative to its directory). {}",
+                    DIR_SYNC
+                ),
+                dir_properties(false),
                 &["remote_path", "local_path"],
             ),
         ]),
@@ -749,12 +836,97 @@ impl App {
                     Err(e) => self.file_result(&peer, req, Err(format!("{e:#}"))),
                 }
             }
+            Body::DirPut { req, session, path } => {
+                let target = self
+                    .file_target(&peer, &session, &path)
+                    .and_then(DirTarget::new);
+                match target {
+                    Ok(target) => {
+                        let root = target.root().to_path_buf();
+                        self.remote
+                            .dir_targets
+                            .insert((peer.clone(), req, false), target);
+                        self.send_listing(peer, req, true, root);
+                    }
+                    Err(e) => self.file_result(&peer, req, Err(format!("{e:#}"))),
+                }
+            }
+            Body::DirGet {
+                req,
+                session,
+                path,
+                exclude,
+                delete,
+            } => match self.file_target(&peer, &session, &path) {
+                Ok(root) if root.is_dir() => {
+                    self.remote.dir_sources.insert(
+                        (peer, req, false),
+                        DirSource {
+                            root,
+                            exclude,
+                            delete,
+                            entries: Vec::new(),
+                        },
+                    );
+                }
+                Ok(root) => {
+                    let error = format!("{} is not a directory", root.display());
+                    self.file_result(&peer, req, Err(error));
+                }
+                Err(e) => self.file_result(&peer, req, Err(format!("{e:#}"))),
+            },
+            Body::DirEntries {
+                req,
+                reply,
+                entries,
+                last,
+            } => {
+                let key = (peer.clone(), req, reply);
+                let Some(source) = self.remote.dir_sources.get_mut(&key) else {
+                    return;
+                };
+                source.entries.extend(entries);
+                if last {
+                    if let Some(source) = self.remote.dir_sources.remove(&key) {
+                        self.sync_dir(peer, req, !reply, source);
+                    }
+                }
+            }
+            Body::DirRemove { req, reply, paths } => {
+                if let Some(target) = self.remote.dir_targets.get_mut(&(peer, req, reply)) {
+                    target.remove(&paths);
+                }
+            }
+            Body::DirEnd {
+                req,
+                reply,
+                error,
+                summary,
+            } => {
+                let Some(target) = self.remote.dir_targets.remove(&(peer.clone(), req, reply))
+                else {
+                    return;
+                };
+                let result = target.finish(error, &summary);
+                if reply {
+                    self.finish_op(req, result.map_or_else(|e| api::error(&e), api::ok));
+                } else {
+                    self.file_result(&peer, req, result);
+                }
+            }
             Body::FileOpen {
                 req,
                 reply,
+                path,
                 size,
-                sha256,
+                mtime,
             } => {
+                if let Some(path) = path {
+                    if let Some(target) = self.remote.dir_targets.get_mut(&(peer, req, reply)) {
+                        target.open(&path, size, mtime);
+                    }
+                    return;
+                }
                 let transfer = if reply {
                     self.remote.get_transfers.get_mut(&req)
                 } else {
@@ -763,12 +935,18 @@ impl App {
                 let Some(transfer) = transfer else {
                     return;
                 };
-                match Incoming::create(transfer.target.clone(), transfer.overwrite, size, sha256) {
+                match Incoming::create(transfer.target.clone(), transfer.overwrite, size, None) {
                     Ok(file) => transfer.file = Some(file),
                     Err(e) => self.transfer_failed(&peer, req, reply, format!("{e:#}")),
                 }
             }
             Body::FileChunk { req, reply, data } => {
+                let key = (peer, req, reply);
+                if let Some(target) = self.remote.dir_targets.get_mut(&key) {
+                    target.write(&data);
+                    return;
+                }
+                let (peer, req, reply) = key;
                 let transfer = if reply {
                     self.remote.get_transfers.get_mut(&req)
                 } else {
@@ -777,14 +955,22 @@ impl App {
                 let Some(file) = transfer.and_then(|t| t.file.as_mut()) else {
                     return;
                 };
-                let written = files::from_base64(&data)
-                    .ok_or_else(|| "damaged chunk".to_string())
-                    .and_then(|bytes| file.write(&bytes).map_err(|e| format!("{e:#}")));
-                if let Err(e) = written {
-                    self.transfer_failed(&peer, req, reply, e);
+                if let Err(e) = file.write(&data) {
+                    self.transfer_failed(&peer, req, reply, format!("{e:#}"));
                 }
             }
-            Body::FileClose { req, reply } => {
+            Body::FileClose {
+                req,
+                reply,
+                sha256,
+                error,
+            } => {
+                let key = (peer, req, reply);
+                if let Some(target) = self.remote.dir_targets.get_mut(&key) {
+                    target.close(&sha256, error);
+                    return;
+                }
+                let (peer, req, reply) = key;
                 let transfer = if reply {
                     self.remote.get_transfers.remove(&req)
                 } else {
@@ -793,10 +979,13 @@ impl App {
                 let Some(file) = transfer.and_then(|t| t.file) else {
                     return;
                 };
-                let result = file
-                    .finish()
-                    .map(|path| format!("written to {}", path.display()))
-                    .map_err(|e| format!("{e:#}"));
+                let result = match error {
+                    Some(error) => Err(error),
+                    None => file
+                        .finish(&sha256)
+                        .map(|path| format!("written to {}", path.display()))
+                        .map_err(|e| format!("{e:#}")),
+                };
                 if reply {
                     self.finish_op(req, result.map_or_else(|e| api::error(&e), api::ok));
                 } else {
@@ -809,6 +998,9 @@ impl App {
                     None => api::ok(detail),
                 };
                 self.remote.get_transfers.remove(&req);
+                let key = (peer, req, true);
+                self.remote.dir_sources.remove(&key);
+                self.remote.dir_targets.remove(&key);
                 self.finish_op(req, result);
             }
         }
@@ -836,6 +1028,8 @@ impl App {
     /// scheitern lassen. Ein Start bleibt offen — seine Nachrichten werden nachgeliefert.
     fn fail_transfers(&mut self, peer: &str) {
         self.remote.put_targets.retain(|(p, _), _| p != peer);
+        self.remote.dir_sources.retain(|(p, _, _), _| p != peer);
+        self.remote.dir_targets.retain(|(p, _, _), _| p != peer);
         let failed: Vec<u64> = self
             .remote
             .pending
@@ -876,18 +1070,48 @@ impl App {
         };
         let done = self.remote.finished.0.clone();
         std::thread::spawn(move || {
-            if let Err(error) = send_file(&link, &peer, req, reply, &source) {
-                if reply {
-                    let body = Body::FileResult {
-                        req,
-                        error: Some(error),
-                        detail: String::new(),
-                    };
-                    link.send(&peer, body);
-                } else {
-                    let _ = done.send((req, api::error(&error)));
-                }
+            let error = match send_one(&link, &peer, req, reply, &source, None) {
+                Ok(_) => return,
+                Err(SendError::Lost) => "connection lost during the transfer".to_string(),
+                Err(SendError::File(error)) => error,
+            };
+            report_failure(&link, &peer, req, reply, &done, error);
+        });
+    }
+
+    /// Ziel eines Ordnerabgleichs: schickt der Quelle in einem eigenen Thread die Liste von `root`.
+    fn send_listing(&self, peer: String, req: u64, reply: bool, root: PathBuf) {
+        let Some(link) = self.remote.link.clone() else {
+            return;
+        };
+        let done = self.remote.finished.0.clone();
+        std::thread::spawn(move || {
+            if let Err(SendError::File(error)) = send_entries(&link, &peer, req, reply, &root) {
+                report_failure(&link, &peer, req, reply, &done, error);
             }
+        });
+    }
+
+    /// Quelle eines Ordnerabgleichs: vergleicht in einem eigenen Thread mit der Liste des Ziels und
+    /// schickt, was fehlt oder sich unterscheidet, dann die Löschliste und `DirEnd`.
+    fn sync_dir(&self, peer: String, req: u64, reply: bool, source: DirSource) {
+        let Some(link) = self.remote.link.clone() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let (error, summary) = match send_dir(&link, &peer, req, reply, &source) {
+                Ok(summary) => (None, summary),
+                Err(SendError::File(error)) => (Some(error), String::new()),
+                // Die Verbindung ist weg: Beide Seiten räumen beim Trennen auf.
+                Err(SendError::Lost) => return,
+            };
+            let body = Body::DirEnd {
+                req,
+                reply,
+                error,
+                summary,
+            };
+            link.send_paced(&peer, body);
         });
     }
 
@@ -1327,6 +1551,10 @@ impl App {
                 let (peer, id) = self.resolve_target(arg(args, "target"))?;
                 self.start_file_op(tool, args, caller, peer, id)
             }
+            "dir_put" | "dir_get" => {
+                let (peer, id) = self.resolve_target(arg(args, "target"))?;
+                self.start_dir_op(tool, args, caller, peer, id)
+            }
             _ => Err(format!("unknown tool {tool}")),
         }
     }
@@ -1374,6 +1602,9 @@ impl App {
             "file_put" | "file_get" => {
                 self.start_file_op(tool, args, caller, origin.peer, origin.session)
             }
+            "dir_put" | "dir_get" => {
+                self.start_dir_op(tool, args, caller, origin.peer, origin.session)
+            }
             _ => Err(format!("unknown tool {tool}")),
         }
     }
@@ -1391,6 +1622,79 @@ impl App {
         }
     }
 
+    fn is_online(&self, peer: &str) -> bool {
+        self.remote
+            .link
+            .as_ref()
+            .is_some_and(|l| l.connected().iter().any(|(k, _)| k == peer))
+    }
+
+    fn start_dir_op(
+        &mut self,
+        tool: &str,
+        args: &Value,
+        caller: Option<SessionId>,
+        peer: String,
+        session: String,
+    ) -> Result<Value, String> {
+        if !self.is_online(&peer) {
+            return Err("the machine is offline".to_string());
+        }
+        let local_arg = arg(args, "local_path");
+        let path = arg(args, "remote_path").to_string();
+        if local_arg.trim().is_empty() || path.trim().is_empty() {
+            return Err("local_path and remote_path are required".to_string());
+        }
+        let local = files::local(&self.caller_dir(caller), local_arg);
+        let exclude: Vec<String> = args
+            .get("exclude")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        let delete = args.get("delete").and_then(Value::as_bool).unwrap_or(false);
+        let req = self.remote.next_req();
+        let key = (peer.clone(), req, true);
+        if tool == "dir_put" {
+            if !local.is_dir() {
+                return Err(format!("no directory {}", local.display()));
+            }
+            self.remote.dir_sources.insert(
+                key,
+                DirSource {
+                    root: local,
+                    exclude,
+                    delete,
+                    entries: Vec::new(),
+                },
+            );
+            self.send_data(&peer, Body::DirPut { req, session, path });
+            self.remote
+                .pending
+                .insert(req, (Op::Put { peer }, Instant::now()));
+        } else {
+            let target = DirTarget::new(local.clone()).map_err(|e| format!("{e:#}"))?;
+            self.remote.dir_targets.insert(key, target);
+            // Erst der Auftrag, dann die Liste: beide gehen über dieselbe Warteschlange.
+            self.send_data(
+                &peer,
+                Body::DirGet {
+                    req,
+                    session,
+                    path,
+                    exclude,
+                    delete,
+                },
+            );
+            self.send_listing(peer.clone(), req, false, local);
+            self.remote
+                .pending
+                .insert(req, (Op::Get { peer }, Instant::now()));
+        }
+        Ok(api::pending(req))
+    }
+
     fn start_file_op(
         &mut self,
         tool: &str,
@@ -1399,12 +1703,7 @@ impl App {
         peer: String,
         session: String,
     ) -> Result<Value, String> {
-        let online = self
-            .remote
-            .link
-            .as_ref()
-            .is_some_and(|l| l.connected().iter().any(|(k, _)| *k == peer));
-        if !online {
+        if !self.is_online(&peer) {
             return Err("the machine is offline".to_string());
         }
         let local = files::local(&self.caller_dir(caller), arg(args, "local_path"));
@@ -1485,44 +1784,330 @@ impl App {
     }
 }
 
-/// Inhalt einer Datei als `FileOpen`, Teilstücke, `FileClose`.
-fn send_file(link: &Link, peer: &str, req: u64, reply: bool, source: &Path) -> Result<(), String> {
-    let (size, sha256) = files::measure(source).map_err(|e| format!("{e:#}"))?;
-    let lost = || "connection lost during the transfer".to_string();
-    if !link.send_paced(
+/// Warum eine Datei oder ein Abgleich nicht (ganz) gesendet wurde.
+enum SendError {
+    /// Verbindung weg.
+    Lost,
+    /// Quelle nicht lesbar (das Ziel weiß davon noch nichts).
+    File(String),
+}
+
+fn send(link: &Link, peer: &str, body: Body) -> Result<(), SendError> {
+    if link.send_paced(peer, body) {
+        Ok(())
+    } else {
+        Err(SendError::Lost)
+    }
+}
+
+/// Fehler eines Datei-Threads melden: bei einer Antwort an die Gegenseite, bei einem eigenen
+/// Auftrag an die wartende Session.
+fn report_failure(
+    link: &Link,
+    peer: &str,
+    req: u64,
+    reply: bool,
+    done: &Sender<Finished>,
+    error: String,
+) {
+    if reply {
+        let body = Body::FileResult {
+            req,
+            error: Some(error),
+            detail: String::new(),
+        };
+        link.send(peer, body);
+    } else {
+        let _ = done.send((req, api::error(&error)));
+    }
+}
+
+/// Inhalt einer Datei als `FileOpen`, Teilstücke, `FileClose` mit der Prüfsumme — die Datei wird
+/// dabei nur einmal gelesen. `path`: Pfad im Ordnerabgleich (dann geht auch die Änderungszeit mit).
+/// `Ok(Some(Größe))`, wenn alles ging; `Ok(None)`, wenn das Lesen mittendrin scheiterte — das
+/// Ziel hat es dann mit `FileClose` erfahren und meldet es selbst.
+fn send_one(
+    link: &Link,
+    peer: &str,
+    req: u64,
+    reply: bool,
+    source: &Path,
+    path: Option<String>,
+) -> Result<Option<u64>, SendError> {
+    let unreadable = |e: std::io::Error| SendError::File(format!("cannot read: {e}"));
+    let mut file = fs::File::open(source).map_err(unreadable)?;
+    let meta = file.metadata().map_err(unreadable)?;
+    let size = meta.len();
+    if size > files::MAX_FILE {
+        return Err(SendError::File(format!(
+            "too large ({}, at most {})",
+            files::human(size),
+            files::human(files::MAX_FILE)
+        )));
+    }
+    let mtime = path.as_ref().map(|_| files::mtime_ms(&meta));
+    send(
+        link,
         peer,
         Body::FileOpen {
             req,
             reply,
+            path,
             size,
-            sha256,
+            mtime,
         },
-    ) {
-        return Err(lost());
-    }
-    let mut file =
-        fs::File::open(source).map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+    )?;
+    let mut hasher = Sha256::new();
     let mut buf = vec![0u8; files::CHUNK];
     loop {
-        let n = std::io::Read::read(&mut file, &mut buf)
-            .map_err(|e| format!("cannot read {}: {e}", source.display()))?;
-        if n == 0 {
-            break;
-        }
-        let data = files::base64(&buf[..n]);
-        if !link.send_paced(peer, Body::FileChunk { req, reply, data }) {
-            return Err(lost());
-        }
+        let n = match std::io::Read::read(&mut file, &mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                let body = Body::FileClose {
+                    req,
+                    reply,
+                    sha256: String::new(),
+                    error: Some(format!("cannot read {}: {e}", source.display())),
+                };
+                send(link, peer, body)?;
+                return Ok(None);
+            }
+        };
+        hasher.update(&buf[..n]);
+        let data = buf[..n].to_vec();
+        send(link, peer, Body::FileChunk { req, reply, data })?;
     }
-    if !link.send_paced(peer, Body::FileClose { req, reply }) {
-        return Err(lost());
+    let sha256 = config::hex(&hasher.finalize());
+    let body = Body::FileClose {
+        req,
+        reply,
+        sha256,
+        error: None,
+    };
+    send(link, peer, body)?;
+    Ok(Some(size))
+}
+
+/// Ziel eines Ordnerabgleichs: die Liste von `root` in Teilen als `DirEntries`.
+fn send_entries(
+    link: &Link,
+    peer: &str,
+    req: u64,
+    reply: bool,
+    root: &Path,
+) -> Result<(), SendError> {
+    let entries = files::scan(root, &[]).map_err(|e| SendError::File(format!("{e:#}")))?;
+    let mut parts = entries.chunks(ENTRIES_PER_MESSAGE).peekable();
+    if parts.peek().is_none() {
+        let body = Body::DirEntries {
+            req,
+            reply,
+            entries: Vec::new(),
+            last: true,
+        };
+        return send(link, peer, body);
+    }
+    while let Some(part) = parts.next() {
+        let body = Body::DirEntries {
+            req,
+            reply,
+            entries: part.to_vec(),
+            last: parts.peek().is_none(),
+        };
+        send(link, peer, body)?;
     }
     Ok(())
+}
+
+/// Quelle eines Ordnerabgleichs: eigene Liste, Vergleich, fehlende und geänderte Dateien, dann die
+/// Löschliste. Liefert die Zusammenfassung der Quelle für das Ergebnis.
+fn send_dir(
+    link: &Link,
+    peer: &str,
+    req: u64,
+    reply: bool,
+    source: &DirSource,
+) -> Result<String, SendError> {
+    let entries = files::scan(&source.root, &source.exclude)
+        .map_err(|e| SendError::File(format!("{e:#}")))?;
+    let plan = files::plan(&entries, &source.entries, source.delete, &source.exclude);
+    let mut bytes = 0;
+    let mut unreadable = Vec::new();
+    for entry in &plan.send {
+        let file = source.root.join(&entry.path);
+        match send_one(link, peer, req, reply, &file, Some(entry.path.clone())) {
+            Ok(sent) => bytes += sent.unwrap_or_default(),
+            Err(SendError::File(error)) => unreadable.push(format!("{}: {error}", entry.path)),
+            Err(SendError::Lost) => return Err(SendError::Lost),
+        }
+    }
+    for paths in plan.remove.chunks(ENTRIES_PER_MESSAGE) {
+        let body = Body::DirRemove {
+            req,
+            reply,
+            paths: paths.to_vec(),
+        };
+        send(link, peer, body)?;
+    }
+    let mut summary = format!("{} unchanged, {} sent", plan.unchanged, files::human(bytes));
+    if !unreadable.is_empty() {
+        let shown: Vec<&str> = unreadable.iter().take(10).map(String::as_str).collect();
+        let more = unreadable.len().saturating_sub(shown.len());
+        summary.push_str(&format!(
+            ", {} not sent: {}{}",
+            unreadable.len(),
+            shown.join("; "),
+            if more > 0 {
+                format!("; … {more} more")
+            } else {
+                String::new()
+            }
+        ));
+    }
+    Ok(summary)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote::wire;
+
+    fn identity() -> Identity {
+        let pair = snow::Builder::new(wire::params())
+            .generate_keypair()
+            .expect("Schlüssel");
+        Identity {
+            private: pair.private,
+            public: pair.public,
+        }
+    }
+
+    /// Nächste eingegangene Nachricht von `link`; `queue` hält, was ein `poll` mehr lieferte.
+    fn next_body(link: &Link, queue: &mut VecDeque<Body>) -> Body {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            queue.extend(link.poll().into_iter().filter_map(|event| match event {
+                Event::Received { body, .. } => Some(body),
+                _ => None,
+            }));
+            if let Some(body) = queue.pop_front() {
+                return body;
+            }
+            assert!(Instant::now() < until, "keine Nachricht");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Ein Abgleich vom Server (Quelle) zum Client (Ziel) über echte Verbindungen; das Ziel
+    /// verarbeitet die Nachrichten wie `on_body`. Liefert das Ergebnis.
+    fn sync(server: &Link, client: &Link, req: u64, src: &Path, dst: &Path) -> String {
+        let client_peer = server.connected()[0].0.clone();
+        let server_peer = client.connected()[0].0.clone();
+        let mut target = DirTarget::new(dst.to_path_buf()).expect("Ziel");
+        assert!(send_entries(client, &server_peer, req, true, dst).is_ok());
+        let mut source = DirSource {
+            root: src.to_path_buf(),
+            exclude: vec!["bin".into()],
+            delete: true,
+            entries: Vec::new(),
+        };
+        let mut queue = VecDeque::new();
+        loop {
+            match next_body(server, &mut queue) {
+                Body::DirEntries { entries, last, .. } => {
+                    source.entries.extend(entries);
+                    if last {
+                        break;
+                    }
+                }
+                other => panic!("unerwartet: {other:?}"),
+            }
+        }
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let summary = send_dir(server, &client_peer, req, false, &source)
+                    .unwrap_or_else(|_| panic!("Quelle"));
+                let body = Body::DirEnd {
+                    req,
+                    reply: false,
+                    error: None,
+                    summary,
+                };
+                assert!(server.send_paced(&client_peer, body));
+            });
+            loop {
+                match next_body(client, &mut queue) {
+                    Body::FileOpen {
+                        path, size, mtime, ..
+                    } => target.open(&path.expect("Pfad"), size, mtime),
+                    Body::FileChunk { data, .. } => target.write(&data),
+                    Body::FileClose { sha256, error, .. } => target.close(&sha256, error),
+                    Body::DirRemove { paths, .. } => target.remove(&paths),
+                    Body::DirEnd { error, summary, .. } => {
+                        return target.finish(error, &summary).expect("Ergebnis");
+                    }
+                    other => panic!("unerwartet: {other:?}"),
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn directory_sync_sends_only_what_changed_and_continues() {
+        let dir = std::env::temp_dir().join(format!("claude-tui-sync-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (src, dst) = (dir.join("src"), dir.join("dst"));
+        fs::create_dir_all(src.join("sub")).expect("Ordner");
+        fs::create_dir_all(src.join("bin")).expect("Ordner");
+        fs::create_dir_all(&dst).expect("Ordner");
+        let big: Vec<u8> = (0..(3 * files::CHUNK + 17))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        fs::write(src.join("sub/big.bin"), &big).expect("Datei");
+        fs::write(src.join("a.txt"), b"alpha").expect("Datei");
+        fs::write(src.join("bin/skip.dll"), b"x").expect("Datei");
+        fs::write(dst.join("stale.txt"), b"alt").expect("Datei");
+
+        let server = Link::server(0, identity(), "nb".into(), None).expect("Server");
+        let port = server.port().expect("Port");
+        let client =
+            Link::client("127.0.0.1".into(), port, identity(), "vm".into(), None).expect("Client");
+        let until = Instant::now() + Duration::from_secs(10);
+        while server.connected().is_empty() || client.connected().is_empty() {
+            for event in server.poll() {
+                if let Event::PairRequest { peer, .. } = event {
+                    server.decide(&peer, true);
+                }
+            }
+            client.poll();
+            assert!(Instant::now() < until, "keine Verbindung");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let first = sync(&server, &client, 1, &src, &dst);
+        assert!(first.contains("2 copied, 0 unchanged"), "{first}");
+        assert!(first.contains("1 removed"), "{first}");
+        assert_eq!(fs::read(dst.join("sub/big.bin")).expect("lesen"), big);
+        assert_eq!(fs::read(dst.join("a.txt")).expect("lesen"), b"alpha");
+        assert!(!dst.join("bin").exists(), "ausgeschlossen");
+        assert!(!dst.join("stale.txt").exists(), "gelöscht");
+
+        // Zweiter Lauf: alles gleich; nach einer Änderung geht nur diese Datei.
+        let second = sync(&server, &client, 2, &src, &dst);
+        assert!(
+            second.contains("0 copied, 2 unchanged, 0 B sent"),
+            "{second}"
+        );
+        fs::write(src.join("a.txt"), b"alpha, longer").expect("Datei");
+        let third = sync(&server, &client, 3, &src, &dst);
+        assert!(third.contains("1 copied, 1 unchanged"), "{third}");
+        assert_eq!(
+            fs::read(dst.join("a.txt")).expect("lesen"),
+            b"alpha, longer"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tools_depend_on_role_and_origin() {

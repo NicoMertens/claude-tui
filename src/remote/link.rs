@@ -230,7 +230,7 @@ impl Link {
 
     /// Port, auf dem der Server lauscht.
     #[cfg(test)]
-    fn port(&self) -> Option<u16> {
+    pub fn port(&self) -> Option<u16> {
         self.wake.map(|a| a.port())
     }
 

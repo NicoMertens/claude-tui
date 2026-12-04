@@ -37,7 +37,8 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(90);
 const INSTRUCTIONS: &str = "Tools to work with Claude Code sessions on other machines through \
 claude-tui. On the server machine: list client machines (nodes), start a session there with \
 everything it needs in the prompt (session_start), message it (send), copy files (file_put, \
-file_get). Replies arrive on their own: when this session is idle, claude-tui types them in as a \
+file_get) or bring whole directories up to date, sending only what changed (dir_put, dir_get). \
+Replies arrive on their own: when this session is idle, claude-tui types them in as a \
 prompt starting with [claude-tui message …], so you can end your turn instead of waiting; \
 wait_message blocks for a reply instead. In a session started by the server: report progress and \
 results with send (target \"origin\") and exchange files with the origin session.";

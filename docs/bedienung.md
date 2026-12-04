@@ -538,7 +538,7 @@ wirkt hier nicht.
 
 Eine Session kann Arbeit an einen anderen Rechner abgeben, etwa eine lange Testkette: Dort startet
 claude-tui eine neue Session mit einem Auftrag, beide Sessions schicken sich Nachrichten und
-kopieren einzelne Dateien. Ein Rechner ist der **Server** und öffnet einen Port; ein oder mehrere
+kopieren Dateien und Ordner. Ein Rechner ist der **Server** und öffnet einen Port; ein oder mehrere
 **Clients** verbinden sich zu ihm. Aufträge vergibt nur der Server, die Clients führen aus.
 
 **Einrichten** (`Ctrl+A l`): Ist noch nichts eingerichtet, fragt der Dialog zuerst nach der Rolle
@@ -571,16 +571,25 @@ ungelesenen Nachrichten ` ✉`, auf dem Client eine vom Server gestartete ` ⇆`
 | `inbox` / `wait_message` | eingegangene Nachrichten abholen bzw. auf eine warten |
 | `session_status` / `session_stop` | Zustand einer Remote-Session abfragen bzw. sie beenden |
 | `file_put` / `file_get` | eine Datei an die Remote-Session schicken bzw. von ihr holen |
+| `dir_put` / `dir_get` | einen Ordner dort bzw. hier auf den Stand der anderen Seite bringen |
 
-Eine vom Server gestartete Session hat `send`, `inbox`, `wait_message`, `file_put` und `file_get`
-mit dem Ziel `origin`, der auftraggebenden Session. Nachrichten tippt claude-tui von selbst als
-Prompt ein (`[claude-tui message from …]`), sobald die Empfängerin fertig ist und 3 s lang nichts
-getippt wurde — eine Session kann also ihren Zug beenden, statt zu warten. Pfade der Gegenseite
-gelten relativ zum Arbeitsordner ihrer Session und dürfen ihn nicht verlassen; Dateien bis 1 GiB,
-geprüft per SHA-256.
+Eine vom Server gestartete Session hat `send`, `inbox`, `wait_message`, `file_put`, `file_get`,
+`dir_put` und `dir_get` mit dem Ziel `origin`, der auftraggebenden Session. Nachrichten tippt
+claude-tui von selbst als Prompt ein (`[claude-tui message from …]`), sobald die Empfängerin fertig
+ist und 3 s lang nichts getippt wurde — eine Session kann also ihren Zug beenden, statt zu warten.
+Pfade der Gegenseite gelten relativ zum Arbeitsordner ihrer Session und dürfen ihn nicht verlassen;
+Dateien bis 1 GiB, geprüft per SHA-256.
+
+**Ordnerabgleich:** `dir_put` und `dir_get` übertragen nur Dateien, die im Ziel fehlen oder sich in
+Größe oder Änderungszeit unterscheiden; das Ziel übernimmt die Änderungszeit der Quelle. Ein
+zweiter Aufruf nach einem Abbruch oder Fehler setzt deshalb dort fort, wo der erste aufhörte, und
+ein Aufruf ohne Änderungen überträgt nichts. `exclude` überspringt Namen (`["bin", "obj",
+"*.pdb"]`; `*` und `?`, ein Muster mit `/` gilt für den Pfad ab dem Ordner), `delete` löscht im
+Ziel, was es in der Quelle nicht gibt (Ausgeschlossenes bleibt). Das Ergebnis nennt kopierte,
+unveränderte und gelöschte Dateien, die übertragene Menge und einzelne Fehler.
 
 **Grenzen:** Wie der Code auf den Client kommt, entscheidet die auftraggebende Session (Auftrag,
-Dateien, Repository) — claude-tui überträgt nur einzelne Dateien. Auf dem Client braucht Claude
+Dateien, Ordner, Repository). Auf dem Client braucht Claude
 Code eine eigene Anmeldung, und das Verzeichnis muss dort schon vertraut sein (Claude fragt sonst
 beim Start danach, und die Session wartet). Ein Client nimmt höchstens 4 Sessions des Servers an;
 `remote.json` im Konfigurationsordner kann das (`max_sessions`) und die erlaubten Verzeichnisse
