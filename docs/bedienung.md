@@ -563,8 +563,8 @@ ungelesenen Nachrichten ` ✉`, auf dem Client eine vom Server gestartete ` ⇆`
 Auf dem Server steht unter den Verzeichnissen jeder gekoppelte Client als eigener Abschnitt
 (`⇄ <Rechner> · online` bzw. `· offline`) mit Titel und Zustand seiner Sessions; er lässt sich ein-
 und ausklappen wie die anderen. Diese Sessions laufen auf dem Client: `Enter` zeigt nur, wo und in
-welchem Verzeichnis, dazu die Adresse `<Rechner>/<Session-ID>`, unter der Sessions sie mit den
-Werkzeugen erreichen; Öffnen, Markieren oder Umbenennen gibt es hier nicht. Den Titel einer neuen Remote-Session bestimmt die auftraggebende
+welchem Verzeichnis, dazu die Adresse `<Rechner>/@name`, unter der Sessions sie mit den
+Werkzeugen erreichen (`@name` wie in der Fensterleiste auf dem Client); Öffnen, Markieren oder Umbenennen gibt es hier nicht. Den Titel einer neuen Remote-Session bestimmt die auftraggebende
 Session (`title` bei `session_start`, angelehnt an ihren eigenen); claude-tui setzt ihn auf dem
 Client als eigenen Titel wie `Ctrl+A r`.
 
@@ -575,7 +575,7 @@ Client als eigenen Titel wie `Ctrl+A r`.
 |---|---|
 | `nodes` | Clients mit ihren Sessions |
 | `session_start` | Session auf einem Client starten: Rechner, Verzeichnis dort, Auftrag als Prompt |
-| `send` | Nachricht an eine Session auf einem Client (`<Rechner>/<Session-ID>`) |
+| `send` | Nachricht an eine Session auf einem Client (`<Rechner>/@name` oder `<Rechner>/<Session-ID>`) |
 | `inbox` / `wait_message` | eingegangene Nachrichten abholen bzw. auf eine warten |
 | `session_status` / `session_stop` | Zustand einer Remote-Session abfragen bzw. sie beenden |
 | `file_put` / `file_get` | eine Datei an die Remote-Session schicken bzw. von ihr holen |

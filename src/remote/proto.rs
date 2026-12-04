@@ -180,6 +180,10 @@ pub struct RemoteSession {
     pub status: String,
     /// Auftraggebende Session auf dem Server, falls der Server sie gestartet hat.
     pub origin: Option<String>,
+    /// Name, unter dem Claude Code die Session führt (`@name` in der Fensterleiste), ohne `@`;
+    /// fehlt, solange Claude Code ihn nicht gemeldet hat.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 pub fn encode(frame: &Frame) -> Vec<u8> {
@@ -243,6 +247,7 @@ mod tests {
                         cwd: "C:\\work".into(),
                         status: "idle".into(),
                         origin: None,
+                        name: Some("source-6b".into()),
                     }],
                 },
             },

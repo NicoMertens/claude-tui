@@ -391,8 +391,9 @@ fn tools(mode: Mode, has_origin: bool) -> Value {
             ),
             tool(
                 "send",
-                "Send a message to a session on a client machine (target <node>/<session-id>). It \
-                 is queued while the machine is offline.",
+                "Send a message to a session on a client machine (target <node>/@<name> as nodes \
+                 lists it, or <node>/<session-id>; the same for all tools with a target). It is \
+                 queued while the machine is offline.",
                 json!({ "target": text, "text": text }),
                 &["target", "text"],
             ),
@@ -1269,6 +1270,7 @@ impl App {
                     .remote
                     .origin_of([s.hook_id(), &s.claude_id])
                     .map(|o| o.session.clone()),
+                name: self.peer_name_of(&s.claude_id).map(str::to_string),
             })
             .collect();
         let due = match &self.remote.last_sessions {
@@ -1526,16 +1528,26 @@ impl App {
             .map_or_else(|| self.start_dir.clone(), |s| s.cwd.clone())
     }
 
-    /// `<Rechner>/<Claude-ID>` → (Schlüssel des Rechners, Claude-ID).
+    /// `<Rechner>/<Claude-ID>` oder `<Rechner>/@name` → (Schlüssel des Rechners, Claude-ID).
     fn resolve_target(&self, target: &str) -> Result<(String, String), String> {
-        let (node, id) = target
-            .split_once('/')
-            .ok_or_else(|| format!("target must be <node>/<session-id>, not {target:?}"))?;
-        let (peer, _) = self
+        let (node, id) = target.trim().split_once('/').ok_or_else(|| {
+            format!("target must be <node>/@<name> or <node>/<session-id>, not {target:?}")
+        })?;
+        let (peer, found) = self
             .remote
             .node_by_name(node)
             .ok_or_else(|| format!("unknown machine {node:?} (see nodes)"))?;
-        Ok((peer, id.to_string()))
+        let name = id.strip_prefix('@').unwrap_or(id);
+        let by_name = found.sessions.iter().find(|s| {
+            s.name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        });
+        match by_name {
+            Some(session) => Ok((peer, session.id.clone())),
+            None if id.starts_with('@') => Err(format!("no session {id} on {node} (see nodes)")),
+            None => Ok((peer, id.to_string())),
+        }
     }
 
     fn server_tool(
@@ -1568,9 +1580,13 @@ impl App {
                         } else {
                             ""
                         };
+                        let address = match &s.name {
+                            Some(name) => format!("{}/@{name} ({})", node.name, s.id),
+                            None => format!("{}/{}", node.name, s.id),
+                        };
                         out.push_str(&format!(
-                            "  {}/{}  {}  \"{}\"  {}{mine}\n",
-                            node.name, s.id, s.status, s.title, s.cwd
+                            "  {address}  {}  \"{}\"  {}{mine}\n",
+                            s.status, s.title, s.cwd
                         ));
                     }
                     if node.sessions.is_empty() {
@@ -1912,10 +1928,14 @@ impl App {
         match found {
             Some((node, s)) => {
                 let state = if node.online { "" } else { ", machine offline" };
-                // Mit der Adresse, unter der Sessions sie über die Werkzeuge erreichen.
+                // Mit dem `@name`, unter dem Sessions sie über die Werkzeuge erreichen.
+                let address = match &s.name {
+                    Some(name) => format!("{}/@{name}", node.name),
+                    None => target.to_string(),
+                };
                 format!(
-                    "\"{}\" · address {target} · {} on {} ({}{state})",
-                    s.title, s.cwd, node.name, s.status
+                    "\"{}\" · {address} · {} ({}{state})",
+                    s.title, s.cwd, s.status
                 )
             }
             None => format!("{target} runs on another machine"),
