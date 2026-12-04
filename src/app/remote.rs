@@ -50,6 +50,8 @@ const STATE_FILE: &str = "remote-state.json";
 const QUIET: Duration = Duration::from_secs(3);
 /// Abstand zwischen eingefügtem Text und Enter.
 const ENTER_DELAY: Duration = Duration::from_millis(400);
+/// So viele Bildschirmzeilen bekommt die auftraggebende Session, wenn ihre Session hängt.
+const STUCK_SCREEN_LINES: usize = 15;
 /// Der Client meldet seine Sessions bei Änderungen, spätestens so oft.
 const SESSIONS_INTERVAL: Duration = Duration::from_secs(30);
 /// Höchstens so lange wartet ein Aufruf von `wait_message` in claude-tui.
@@ -174,6 +176,9 @@ pub struct RemoteState {
     /// Sessions, denen nach dem eingefügten Text noch das Enter fehlt.
     enter_due: Vec<(SessionId, Instant)>,
     last_sessions: Option<(Vec<RemoteSession>, Instant)>,
+    /// Client: zuletzt gemeldeter Bildschirm je Session, die vor ihrem Auftrag auf eine
+    /// Entscheidung wartet — dieselbe Rückfrage wird nur einmal gemeldet.
+    stuck_reported: HashMap<SessionId, String>,
     /// Fehler beim Starten der Rolle (Port belegt …).
     pub error: Option<String>,
 }
@@ -204,6 +209,7 @@ impl RemoteState {
             dir_sources: HashMap::new(),
             dir_targets: HashMap::new(),
             enter_due: Vec::new(),
+            stuck_reported: HashMap::new(),
             last_sessions: None,
             error: None,
         }
@@ -1246,6 +1252,79 @@ impl App {
         self.remote.save();
         self.flash_notice(format!("{server} started a session in {cwd}"));
         Ok(claude_id)
+    }
+
+    /// Client: Kann eine für den Server gestartete Session ihren Auftrag nicht annehmen — sie
+    /// wartet vorher auf eine Entscheidung (etwa ob dem Ordner vertraut wird) oder endet —, erfährt
+    /// das die auftraggebende Session mit den letzten Zeilen des Bildschirms.
+    pub fn report_stuck_starts(&mut self, changes: &[(SessionId, Status, Status)]) {
+        for &(id, before, after) in changes {
+            if before == after || !matches!(after, Status::Waiting | Status::Exited) {
+                continue;
+            }
+            if after == Status::Exited {
+                self.remote.stuck_reported.remove(&id);
+            }
+            let Some(keys) = self.keys_of(id) else {
+                continue;
+            };
+            // Der Auftrag liegt bis zur Eingabe als Nachricht ohne Absender vorn im Postfach.
+            let Some(key) = keys
+                .iter()
+                .find(|k| {
+                    self.remote
+                        .inbox
+                        .get(*k)
+                        .and_then(VecDeque::front)
+                        .is_some_and(|m| m.from.is_empty())
+                })
+                .cloned()
+            else {
+                continue;
+            };
+            let Some(origin) = self
+                .remote
+                .origin_of([keys[0].as_str(), keys[1].as_str()])
+                .cloned()
+            else {
+                continue;
+            };
+            let screen = self
+                .session(id)
+                .map(|s| s.screen_tail(STUCK_SCREEN_LINES))
+                .unwrap_or_default();
+            let name = self.remote.settings.display_name();
+            let text = if after == Status::Waiting {
+                if self.remote.stuck_reported.get(&id) == Some(&screen) {
+                    continue;
+                }
+                self.remote.stuck_reported.insert(id, screen.clone());
+                format!(
+                    "The session started on {name} is waiting for a decision before it can take \
+                     the task; someone at {name} has to answer it there. It gets the task as soon \
+                     as it is ready. Its screen:\n{screen}"
+                )
+            } else {
+                if let Some(queue) = self.remote.inbox.get_mut(&key) {
+                    queue.pop_front();
+                }
+                self.remote.inbox.retain(|_, queue| !queue.is_empty());
+                self.remote.save();
+                format!(
+                    "The session started on {name} exited before it could take the task. Its \
+                     last screen:\n{screen}"
+                )
+            };
+            let from = format!("{name}/{} ({})", keys[1], self.title_of(id));
+            self.send_reliable(
+                &origin.peer,
+                Body::Deliver {
+                    to: origin.session,
+                    from,
+                    text,
+                },
+            );
+        }
     }
 
     /// Client: eigene Sessions an den Server melden, bei Änderungen bzw. alle

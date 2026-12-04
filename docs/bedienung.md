@@ -561,7 +561,7 @@ In der Statusleiste steht der Zustand (`⇄ server on port 7420`, `⇄ connected
 ungelesenen Nachrichten ` ✉`, auf dem Client eine vom Server gestartete ` ⇆`.
 
 Auf dem Server steht unter den Verzeichnissen jeder gekoppelte Client als eigener Abschnitt
-(`⇄ <Rechner> · online` bzw. `· offline`) mit Titel und Zustand seiner Sessions; er lässt sich ein-
+(`⇄ <Rechner> · online` in Grün bzw. `· offline`) mit Titel und Zustand seiner Sessions; er lässt sich ein-
 und ausklappen wie die anderen. Diese Sessions laufen auf dem Client: `Enter` zeigt nur, wo und in
 welchem Verzeichnis, dazu die Adresse `<Rechner>/@name`, unter der Sessions sie mit den
 Werkzeugen erreichen (`@name` wie in der Fensterleiste auf dem Client); Öffnen, Markieren oder Umbenennen gibt es hier nicht. Den Titel einer neuen Remote-Session bestimmt die auftraggebende
@@ -585,6 +585,9 @@ Eine vom Server gestartete Session hat `send`, `inbox`, `wait_message`, `file_pu
 `dir_put` und `dir_get` mit dem Ziel `origin`, der auftraggebenden Session. Nachrichten tippt
 claude-tui von selbst als Prompt ein (`[claude-tui message from …]`), sobald die Empfängerin fertig
 ist und 3 s lang nichts getippt wurde — eine Session kann also ihren Zug beenden, statt zu warten.
+Kommt eine neue Session gar nicht bis zu ihrem Auftrag, meldet der Client das der auftraggebenden
+Session mit den letzten Zeilen ihres Bildschirms: wenn sie vorher auf eine Entscheidung wartet (etwa
+ob dem Ordner vertraut wird — die muss jemand am Client treffen) und wenn sie vorher endet.
 Pfade der Gegenseite gelten relativ zum Arbeitsordner ihrer Session und dürfen ihn nicht verlassen;
 Dateien bis 1 GiB, geprüft per SHA-256.
 

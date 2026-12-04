@@ -833,6 +833,7 @@ impl App {
         for (id, switch) in switches {
             self.follow_switch(id, switch);
         }
+        self.report_stuck_starts(&changes);
         let watched = self.input_session();
         for id in waiting::newly_waiting(changes, watched) {
             self.notice = Some(format!("\"{}\" is waiting", self.title_of(id)));

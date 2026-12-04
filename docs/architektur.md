@@ -279,6 +279,10 @@ Bedienung siehe [Bedienung](bedienung.md#andere-rechner-remote). Ablauf:
 3. **Start:** `session_start` schickt `Start` an den Client. Der startet eine neue Session im
    genannten Verzeichnis (sofern erlaubt und unter der Höchstzahl), legt sie in ein freies Fenster,
    merkt sich die auftraggebende Session (`origin`) und stellt den Auftrag als erste Nachricht zu.
+   Bis dahin liegt er als Nachricht ohne Absender vorn im Postfach. Wechselt die Session in der
+   Zeit nach „waiting“ (je Bildschirmstand einmal) oder endet sie, schickt der Client der
+   auftraggebenden Session ein `Deliver` mit den letzten 15 Bildschirmzeilen
+   (`report_stuck_starts`); beim Ende verwirft er den Auftrag.
 4. **Nachrichten:** `Deliver` geht als `Reliable` (quittiert, bei Abbruch erneut gesendet). Beim
    Empfänger landet sie im Postfach der Session; eingetippt wird sie, wenn der Hook die Session als
    fertig meldet und seit 3 s keine Taste kam (Text einfügen, `Enter` 400 ms später). Über

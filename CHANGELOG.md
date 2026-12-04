@@ -6,6 +6,9 @@ jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als
 
 ## 1.20.0
 
+- In der Überschrift eines Clients ist „online“ grün, solange er verbunden ist.
+- Kommt eine Remote-Session nicht bis zu ihrem Auftrag – sie wartet vorher auf eine Entscheidung, etwa ob dem Ordner vertraut wird, oder endet –, erfährt das die auftraggebende Session samt den letzten Bildschirmzeilen.
+
 ## 1.19.0
 
 - Sessions können Arbeit an andere Rechner abgeben: `Ctrl+A l` macht claude-tui zum Server (Port) oder Client (Server und Port), verschlüsselt mit dem Noise-Protokoll und nach Bestätigung eines Kopplungscodes. Über die Werkzeuge des MCP-Servers `claude-tui` startet eine Session auf dem Server eine Session auf einem Client, beide schicken sich Nachrichten, kopieren Dateien und gleichen Ordner ab (übertragen wird nur, was fehlt oder sich geändert hat); Nachrichten tippt claude-tui ein, sobald die Empfängerin fertig ist.

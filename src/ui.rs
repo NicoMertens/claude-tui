@@ -37,6 +37,8 @@ const FOLDER_ICON: &str = "▸";
 const FOLDER_OPEN_ICON: &str = "▾";
 /// Kennzeichnet eigene Gruppen. Bewusst kein Emoji: die erscheinen unter Windows immer bunt.
 const GROUP_ICON: &str = "⚑";
+/// Zustand eines verbundenen Clients in seiner Überschrift.
+const ONLINE: &str = "online";
 
 /// Teilt den Bildschirm in Sessionliste und Fensterfläche; bei ausgeblendeter Liste bekommen die
 /// Fenster die volle Breite (die Liste ist dann leer).
@@ -574,7 +576,7 @@ fn heading_line(app: &App, group: &Group, width: usize) -> Line<'static> {
     let (icon, label) = match &group.heading {
         Heading::Group(name) => (GROUP_ICON, head(name, room)),
         Heading::Node(name, online) => {
-            let state = if *online { "online" } else { "offline" };
+            let state = if *online { ONLINE } else { "offline" };
             (theme::ELSEWHERE.0, head(&format!("{name} · {state}"), room))
         }
         Heading::Dir(cwd) => (
@@ -587,8 +589,19 @@ fn heading_line(app: &App, group: &Group, width: usize) -> Line<'static> {
         ),
     };
     let text = Style::default().fg(theme::MUTED);
+    // „online“ grün, sofern die Kürzung es stehen gelassen hat.
+    let online = matches!(group.heading, Heading::Node(_, true)) && label.ends_with(ONLINE);
+    let (label, state) = if online {
+        let name = label[..label.len() - ONLINE.len()].to_string();
+        (
+            name,
+            Span::styled(ONLINE, Style::default().fg(theme::ONLINE)),
+        )
+    } else {
+        (label, Span::raw(""))
+    };
     // Der Rest der Zeile wird mit einer Linie gefüllt, damit sich Überschriften abheben.
-    let rest = room.saturating_sub(label.chars().count());
+    let rest = room.saturating_sub(label.chars().count() + state.content.chars().count());
     let rule = if rest > 0 {
         format!(" {}", "─".repeat(rest))
     } else {
@@ -599,6 +612,7 @@ fn heading_line(app: &App, group: &Group, width: usize) -> Line<'static> {
         Span::raw(format!("{icon} ")),
         Span::styled(mark, Style::default().fg(theme::MENU)),
         Span::styled(label, text),
+        state,
         Span::styled(count, text),
         Span::styled(rule, Style::default().fg(theme::MUTED)),
     ])

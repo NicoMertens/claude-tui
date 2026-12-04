@@ -207,6 +207,11 @@ impl Session {
         last_line(&self.screen().screen().contents())
     }
 
+    /// Die letzten `lines` nicht leeren Zeilen des Bildschirms.
+    pub fn screen_tail(&self, lines: usize) -> String {
+        tail_lines(&self.screen().screen().contents(), lines)
+    }
+
     pub fn application_cursor(&self) -> bool {
         self.screen().screen().application_cursor()
     }
@@ -459,6 +464,18 @@ fn resolve(
     }
 }
 
+fn tail_lines(screen: &str, lines: usize) -> String {
+    let mut tail: Vec<&str> = screen
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .rev()
+        .take(lines)
+        .collect();
+    tail.reverse();
+    tail.join("\n")
+}
+
 fn last_line(screen: &str) -> Option<String> {
     screen
         .lines()
@@ -568,6 +585,17 @@ mod tests {
             status,
             at: at(secs),
         })
+    }
+
+    #[test]
+    fn trust_prompt_counts_as_decision_and_tail_keeps_its_last_lines() {
+        let screen = "\n Do you trust the files in this folder?\n\n   C:\\work\n\n \
+                      ❯ 1. Yes, proceed\n   2. No, exit\n\n";
+        assert!(waits_for_decision(screen));
+        assert_eq!(
+            tail_lines(screen, 3),
+            "   C:\\work\n ❯ 1. Yes, proceed\n   2. No, exit"
+        );
     }
 
     #[test]

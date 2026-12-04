@@ -91,6 +91,9 @@ pub fn status_label(status: Status) -> (&'static str, Color) {
     }
 }
 
+/// Grün für einen verbundenen Client.
+pub const ONLINE: Color = Color::Rgb(0x7F, 0xC8, 0x7F);
+
 /// Symbol und Farbe einer gespeicherten Session, die außerhalb von claude-tui läuft.
 pub const ELSEWHERE: (&str, Color) = ("⇄", ACCENT);
 
