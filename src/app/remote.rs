@@ -1192,7 +1192,7 @@ impl App {
         let text = format!(
             "[claude-tui: this session was started from {server} by the session \"{origin_title}\". \
              Report progress and results with the claude-tui tool send (target \"origin\"); copy \
-             files with file_put / file_get. Messages from the origin session are typed in here.]\
+             files with file_put / file_get, whole directories with dir_put / dir_get. Messages from the origin session are typed in here.]\
              \n\n{prompt}"
         );
         self.remote.origins.insert(
