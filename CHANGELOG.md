@@ -6,6 +6,9 @@ jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als
 
 ## 1.17.0
 
+- `Ctrl+A r` benennt die Session um: ein Eingabefeld zeigt den bisherigen Namen. Laufende Sessions bekommen dafür `/rename` (nur im Leerlauf), gespeicherte den Namen direkt ins Protokoll.
+- „Recently closed …“ liegt jetzt auf `Ctrl+A v` (vorher `r`).
+
 ## 1.16.0
 
 - Die Fensterleiste zeigt hinter dem Titel den Namen, unter dem andere Claude-Sessions diese Session finden (z. B. `@dataline-96`). Ohne `/rename` weicht er vom angezeigten Titel ab – wer Claude eine andere Session nennen will, nimmt diesen Namen.

@@ -282,7 +282,8 @@ vom Fokus ab:
 |---|---|---|
 | `n` | neue Session: Verzeichnis, dann Fensterauswahl | neue Session: Verzeichnis, dann in diesem Fenster |
 | `c` | Fenster der gewählten Session schließen | Fenster schließen |
-| `r` | zuletzt geschlossene Fenster wieder öffnen (siehe unten) | wie links |
+| `v` | zuletzt geschlossene Fenster wieder öffnen (siehe unten) | wie links |
+| `r` | gewählte Session umbenennen (siehe unten) | Session dieses Fensters umbenennen (nicht in Notizblock, Todo-Liste und Notizübersicht) |
 | `x` | gewählte Session endgültig löschen; sind Sessions markiert, alle markierten | Session dieses Fensters endgültig löschen (nicht in Notizblock, Todo-Liste und Notizübersicht) |
 | `g` | gewählte Session einer [Gruppe](#gruppen) zuordnen; sind Sessions markiert, alle markierten | Session dieses Fensters einer Gruppe zuordnen (nicht in Notizblock, Todo-Liste und Notizübersicht) |
 | `w` | gewählte Session zwischen [wichtig](#aufbau) (oranger Titel) und normal umschalten („Mark important“ / „Mark normal“); sind Sessions markiert, alle markierten | Session dieses Fensters umschalten (nicht in Notizblock, Todo-Liste und Notizübersicht) |
@@ -335,13 +336,22 @@ auch für `claude --resume` weg.
 Beide fragen vorher nach („Delete N sessions …?“). Anders als beim Einzellöschen wählt `Enter` hier
 „No“ — bestätigt wird mit `y`.
 
-**Zuletzt geschlossene Fenster:** `r` („Recently closed …“) listet die laufenden Sessions, deren
+**Zuletzt geschlossene Fenster:** `v` („Recently closed …“) listet die laufenden Sessions, deren
 Fenster zuletzt zuging, die neueste zuerst (höchstens 9, Tasten `1`–`9`). Dazu zählt jedes
 Schließen: `c`, Ersetzen durch einen anderen Inhalt, Schließen des
 [temporären Fensters](#temporäres-fenster). Aus einem Fenster heraus ersetzt die Wahl dieses Fenster, aus der Sessionliste
 kommt die Fensterauswahl. Endet ihr Prozess oder bekommt sie wieder ein Fenster, fällt sie heraus; ohne
 Einträge fehlt der Menüpunkt. Notizblock, Todo-Liste und Notizübersicht werden nicht gemerkt, und
 nach einem Neustart ist die Auswahl leer (dann läuft keine Session mehr).
+
+**Umbenennen:** `r` („Rename …“) öffnet ein Eingabefeld mit dem bisherigen Namen der Session; `Enter` übernimmt,
+`Esc` bricht ab (leer ebenso). Der Name ist derselbe wie bei `/rename` in Claude Code: Titel in
+Liste und Fensterleiste und Name für andere Sessions (`@name`).
+
+- **Laufende Session:** claude-tui gibt `/rename <Name>` in die Session ein. Das geht nur im
+  Leerlauf – arbeitet sie oder wartet auf eine Antwort, kommt ein Hinweis und nichts passiert.
+- **Nicht laufende Session:** Der Name wird wie von `/rename` ins Protokoll geschrieben.
+- **Anderswo laufende Session:** nicht möglich, dort mit `/rename` umbenennen.
 
 **Verzeichnisauswahl:** Vor jeder neuen Session (`n`) fragt claude-tui im Overlay, in
 welchem Verzeichnis sie starten soll — erst danach kommt, falls nötig, die Fensterauswahl.

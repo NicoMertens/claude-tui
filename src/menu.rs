@@ -39,6 +39,8 @@ pub enum Action {
     ToggleImportant,
     /// Notiz-Editor für die Session mit Fokus bzw. die in der Liste gewählte öffnen.
     EditNote,
+    /// Session mit Fokus bzw. die in der Liste gewählte umbenennen.
+    Rename,
     /// Notizblock in einem Fenster zeigen (danach Fensterauswahl).
     ShowNotepad,
     /// Todo-Liste in einem Fenster zeigen (danach Fensterauswahl).
@@ -111,9 +113,14 @@ pub const CLOSE_WINDOW: Entry = entry(
     "Close the window; the session keeps running in the background",
 );
 pub const RECENTLY_CLOSED: Entry = entry(
-    'r',
+    'v',
     "Recently closed …",
     "Reopen a running session whose window was closed; in a window it replaces that window",
+);
+pub const RENAME: Entry = entry(
+    'r',
+    "Rename …",
+    "Rename the session; a running one must be idle (passed to Claude Code as /rename)",
 );
 pub const DELETE: Entry = entry(
     'x',
@@ -208,10 +215,11 @@ pub const QUIT: Entry = entry(
 );
 
 /// Alle Punkte des Befehlsmenüs in Menüreihenfolge.
-pub const ENTRIES: [&Entry; 22] = [
+pub const ENTRIES: [&Entry; 23] = [
     &NEW_SESSION,
     &CLOSE_WINDOW,
     &RECENTLY_CLOSED,
+    &RENAME,
     &DELETE,
     &GROUP,
     &IMPORTANT,
@@ -337,6 +345,10 @@ impl Menu {
                 RECENTLY_CLOSED.label,
                 Action::RecentlyClosed,
             );
+        }
+        // Gilt immer der einen Session mit Fokus bzw. Auswahl, nie den markierten.
+        if one_session {
+            add(&RENAME, RENAME.label, Action::Rename);
         }
         // Markierte Sessions gelten nur mit Fokus auf der Liste; im Fenster meint x dessen Session.
         if !in_window && ctx.marked > 0 {
@@ -1191,7 +1203,7 @@ mod tests {
         let has_closed = |menu: Menu| {
             menu.items
                 .iter()
-                .any(|i| (i.hotkey, i.action) == ('r', Action::RecentlyClosed))
+                .any(|i| (i.hotkey, i.action) == ('v', Action::RecentlyClosed))
         };
         assert!(!has_closed(Menu::commands(&ctx(Focus::List))));
         for focus in [Focus::List, Focus::Window(0)] {

@@ -24,7 +24,7 @@ use crate::{
     list::{self, Cursor, Entry, Group, Row, Running, NEW_SESSION_TITLE},
     menu::{self, Action, Context, Menu, Outcome, Purpose},
     mouse,
-    noteedit::{NoteEditor, Outcome as NoteOutcome},
+    noteedit::{Kind as EditorKind, NoteEditor, Outcome as NoteOutcome},
     notelist::{self, NoteList},
     notepad::Notepad,
     recent,
@@ -1121,10 +1121,15 @@ impl App {
             match editor.on_key(&key) {
                 NoteOutcome::Stay => {}
                 NoteOutcome::Cancel => self.note_editor = None,
-                NoteOutcome::Save(note) => {
+                NoteOutcome::Save(text) => {
                     let target = std::mem::take(&mut editor.target);
+                    let kind = editor.kind;
                     self.note_editor = None;
-                    self.apply_note(target, note);
+                    match (kind, text) {
+                        (EditorKind::Note, note) => self.apply_note(target, note),
+                        (EditorKind::Rename, Some(name)) => self.apply_rename(&target, &name)?,
+                        (EditorKind::Rename, None) => {}
+                    }
                 }
             }
             return Ok(());
@@ -2080,6 +2085,7 @@ impl App {
             Action::SetGroup => self.open_group_picker(),
             Action::ToggleImportant => self.toggle_important(),
             Action::EditNote => self.open_note_editor(),
+            Action::Rename => self.open_rename(),
             Action::ShowNotepad => self.show_from_menu(Pane::Notepad),
             Action::ShowTodo => self.show_from_menu(Pane::Todo),
             Action::ShowNotes => self.show_from_menu(Pane::Notes),
@@ -2216,6 +2222,61 @@ impl App {
         let title = format!("Note for {}", menu::shorten(name, GROUP_TITLE_MAX));
         let text = self.note_of(&target).unwrap_or_default();
         self.note_editor = Some(NoteEditor::new(title, target.clone(), text));
+    }
+
+    /// Umbenennen-Dialog für die Session mit Fokus bzw. die in der Liste gewählte, vorbelegt mit
+    /// ihrem bisherigen Namen.
+    fn open_rename(&mut self) {
+        let Some(target) = self.focused_claude_id() else {
+            return;
+        };
+        let name = list::flatten(&self.groups)
+            .find(|e| e.claude_id == target)
+            .map_or(NEW_SESSION_TITLE, |e| e.title.as_str())
+            .to_string();
+        let title = format!("Rename {}", menu::shorten(&name, GROUP_TITLE_MAX));
+        self.note_editor = Some(NoteEditor::rename(title, target, &name));
+    }
+
+    /// Gibt der Session einen neuen Namen. Eine laufende bekommt `/rename` als Eingabe: Claude Code
+    /// hält den Namen im Speicher und schriebe einen direkt ins Protokoll gesetzten später wieder
+    /// zurück. Deshalb nur im Leerlauf, sonst landete der Befehl etwa in einer Rückfrage. Eine
+    /// nicht laufende bekommt dieselben Einträge wie bei `/rename` ins Protokoll.
+    fn apply_rename(&mut self, claude_id: &str, name: &str) -> Result<()> {
+        let Some(entry) = list::flatten(&self.groups).find(|e| e.claude_id == claude_id) else {
+            return Ok(());
+        };
+        if entry.title == name {
+            return Ok(());
+        }
+        let external = entry.external;
+        // Wartet sie noch in der Startreihe, liest Claude Code den Namen beim Start aus dem Protokoll.
+        let running = entry
+            .running
+            .filter(|&id| self.session(id).is_some_and(|s| !s.is_pending()));
+        if let Some(session) = running.and_then(|id| self.session_mut(id)) {
+            if session.status != Status::Idle {
+                self.flash_notice(
+                    "rename needs an idle session – try again when it is done".into(),
+                );
+                return Ok(());
+            }
+            session.write(format!("/rename {name}").as_bytes())?;
+            session.write(b"\r")?;
+        } else if external {
+            self.flash_notice("session runs elsewhere – rename it there".into());
+            return Ok(());
+        } else {
+            let path = self
+                .store
+                .path_of(claude_id)
+                .context("session has no log to rename")?;
+            claude_store::append_title(&path, claude_id, name)?;
+            self.store.refresh();
+            self.rebuild_list();
+        }
+        self.flash_notice(format!("renamed to \"{name}\""));
+        Ok(())
     }
 
     /// Speichert die Notiz der Session (`None` = entfernen).

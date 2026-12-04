@@ -20,7 +20,7 @@ use crate::{
     keys, layout,
     list::{self, Cursor, Entry, Group, Heading, Row},
     menu::Menu,
-    noteedit::NoteEditor,
+    noteedit::{Kind as EditorKind, NoteEditor},
     notelist,
     session::Status,
     tags,
@@ -975,16 +975,28 @@ const NOTE_EDITOR_MAX_ROWS: usize = 12;
 /// Gewünschte Breite des Textfelds; schmaler, wenn der Platz fehlt.
 const NOTE_EDITOR_MIN_WIDTH: usize = 64;
 
+const RENAME_HINT: [&str; 1] = ["Enter rename · Esc cancel"];
+
+fn note_editor_hint(editor: &NoteEditor) -> &'static [&'static str] {
+    match editor.kind {
+        EditorKind::Note => &NOTE_EDITOR_HINT,
+        EditorKind::Rename => &RENAME_HINT,
+    }
+}
+
 fn note_editor_text_rows(editor: &NoteEditor) -> usize {
-    editor
-        .lines()
-        .len()
-        .clamp(NOTE_EDITOR_MIN_ROWS, NOTE_EDITOR_MAX_ROWS)
+    match editor.kind {
+        EditorKind::Note => editor
+            .lines()
+            .len()
+            .clamp(NOTE_EDITOR_MIN_ROWS, NOTE_EDITOR_MAX_ROWS),
+        EditorKind::Rename => 1,
+    }
 }
 
 /// Leerzeile, Textfeld, Leerzeile, Hinweis, Leerzeile.
 fn note_editor_rows(editor: &NoteEditor) -> usize {
-    note_editor_text_rows(editor) + NOTE_EDITOR_HINT.len() + 3
+    note_editor_text_rows(editor) + note_editor_hint(editor).len() + 3
 }
 
 /// Textfeld samt Cursorzelle und je einer Spalte Abstand links und rechts.
@@ -1013,7 +1025,11 @@ fn note_editor_lines(editor: &NoteEditor, width: usize) -> Vec<Line<'static>> {
         Line::from(spans)
     }));
     lines.push(Line::default());
-    lines.extend(NOTE_EDITOR_HINT.map(|hint| muted(&format!(" {hint}"))));
+    lines.extend(
+        note_editor_hint(editor)
+            .iter()
+            .map(|hint| muted(&format!(" {hint}"))),
+    );
     lines.push(Line::default());
     lines
 }
