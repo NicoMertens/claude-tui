@@ -560,6 +560,14 @@ In der Statusleiste steht der Zustand (`⇄ server on port 7420`, `⇄ connected
 Server darunter die Clients mit ● (verbunden) bzw. ○. In der Liste trägt eine Session mit
 ungelesenen Nachrichten ` ✉`, auf dem Client eine vom Server gestartete ` ⇆`.
 
+Auf dem Server stehen unter den Verzeichnissen die Sessions der Clients, je Rechner ein Abschnitt
+(`⇄ <Rechner>`) mit Titel und Zustand; er lässt sich ein- und ausklappen wie die anderen. Diese
+Sessions laufen auf dem Client: `Enter` zeigt nur, wo und in welchem Verzeichnis, Öffnen,
+Markieren oder Umbenennen gibt es hier nicht. Einen verbundenen Rechner ohne Sessions zeigt die
+Liste mit leerem Abschnitt. Den Titel einer neuen Remote-Session bestimmt die auftraggebende
+Session (`title` bei `session_start`, angelehnt an ihren eigenen); claude-tui setzt ihn auf dem
+Client als eigenen Titel wie `Ctrl+A r`.
+
 **Werkzeuge für Claude:** Jede von claude-tui gestartete Session bekommt den MCP-Server
 `claude-tui` (freigegeben, ohne Rückfrage). Auf dem Server:
 

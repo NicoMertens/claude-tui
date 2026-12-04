@@ -7,7 +7,9 @@ use std::{
     time::SystemTime,
 };
 
-use crate::{claude_store::StoredSession, groups::Assignments, windows::SessionId};
+use crate::{
+    claude_store::StoredSession, groups::Assignments, session::Status, windows::SessionId,
+};
 
 /// Ein laufender Claude-Prozess in claude-tui.
 #[derive(Clone, Debug)]
@@ -27,6 +29,9 @@ pub struct Entry {
     pub running: Option<SessionId>,
     /// Läuft außerhalb von claude-tui (siehe `external.rs`); Öffnen fragt erst nach.
     pub external: bool,
+    /// Session auf einem Client (nur auf dem Server) mit ihrem Zustand dort; `claude_id` ist dann
+    /// `<Rechner>/<Claude-ID>`. Sie lässt sich hier nur ansehen, nicht öffnen oder ändern.
+    pub remote: Option<Status>,
 }
 
 /// Überschrift eines Listenabschnitts.
@@ -36,6 +41,8 @@ pub enum Heading {
     Group(String),
     /// Arbeitsverzeichnis der nicht gruppierten Sessions.
     Dir(PathBuf),
+    /// Client-Rechner mit seinen Sessions (nur auf dem Server, unter den Verzeichnissen).
+    Node(String),
 }
 
 impl Heading {
@@ -44,6 +51,7 @@ impl Heading {
         match self {
             Self::Group(name) => format!("group:{name}"),
             Self::Dir(path) => format!("dir:{}", dir_key(path).display()),
+            Self::Node(name) => format!("node:{name}"),
         }
     }
 }
@@ -106,6 +114,7 @@ pub fn build(
                 title: s.title,
                 modified: Some(s.modified),
                 running,
+                remote: None,
             };
             (s.cwd, entry)
         })
@@ -120,6 +129,7 @@ pub fn build(
                     modified: None,
                     running: Some(r.id),
                     external: false,
+                    remote: None,
                 },
             ));
         }
@@ -149,13 +159,39 @@ pub fn build(
     for group in &mut groups {
         group.entries.sort_by(order);
     }
-    groups.sort_by(|a, b| match (&a.heading, &b.heading) {
-        (Heading::Group(x), Heading::Group(y)) => x.to_lowercase().cmp(&y.to_lowercase()),
-        (Heading::Group(_), Heading::Dir(_)) => std::cmp::Ordering::Less,
-        (Heading::Dir(_), Heading::Group(_)) => std::cmp::Ordering::Greater,
-        (Heading::Dir(x), Heading::Dir(y)) => dir_key(x).cmp(&dir_key(y)),
+    groups.sort_by(|a, b| {
+        let rank = |h: &Heading| match h {
+            Heading::Group(_) => 0,
+            Heading::Dir(_) => 1,
+            Heading::Node(_) => 2,
+        };
+        match (&a.heading, &b.heading) {
+            (Heading::Group(x), Heading::Group(y)) | (Heading::Node(x), Heading::Node(y)) => {
+                x.to_lowercase().cmp(&y.to_lowercase())
+            }
+            (Heading::Dir(x), Heading::Dir(y)) => dir_key(x).cmp(&dir_key(y)),
+            (x, y) => rank(x).cmp(&rank(y)),
+        }
     });
     groups
+}
+
+/// Abschnitt eines Client-Rechners mit seinen Sessions (`sessions`: Claude-ID, Titel, Zustand) —
+/// gehört unter die Verzeichnisse, also ans Ende der Liste.
+pub fn node_group(name: &str, sessions: impl Iterator<Item = (String, String, Status)>) -> Group {
+    Group {
+        heading: Heading::Node(name.to_string()),
+        entries: sessions
+            .map(|(id, title, status)| Entry {
+                claude_id: format!("{name}/{id}"),
+                title,
+                modified: None,
+                running: None,
+                external: false,
+                remote: Some(status),
+            })
+            .collect(),
+    }
 }
 
 /// Reihenfolge im Abschnitt: laufende zuerst, untereinander in Startreihenfolge (stabil, sonst
@@ -217,7 +253,7 @@ pub fn rows<'a>(
 /// Kleinschreibung — im Titel, im Gruppennamen bzw. Verzeichnis oder in der Claude-ID vorkommen.
 pub fn matches(group: &Group, entry: &Entry, query: &str) -> bool {
     let heading = match &group.heading {
-        Heading::Group(name) => name.clone(),
+        Heading::Group(name) | Heading::Node(name) => name.clone(),
         Heading::Dir(path) => path.display().to_string(),
     };
     let text = format!("{} {heading} {}", entry.title, entry.claude_id).to_lowercase();
@@ -262,7 +298,38 @@ mod tests {
             modified: None,
             running: None,
             external: false,
+            remote: None,
         }
+    }
+
+    #[test]
+    fn node_groups_sort_after_directories_and_carry_remote_ids() {
+        let mut groups = [
+            node_group(
+                "vm",
+                [("abc".to_string(), "Tests".to_string(), Status::Working)].into_iter(),
+            ),
+            Group {
+                heading: Heading::Dir(PathBuf::from("z")),
+                entries: vec![],
+            },
+            Group {
+                heading: Heading::Group("G".into()),
+                entries: vec![],
+            },
+        ];
+        let rank = |h: &Heading| match h {
+            Heading::Group(_) => 0,
+            Heading::Dir(_) => 1,
+            Heading::Node(_) => 2,
+        };
+        groups.sort_by_key(|g| rank(&g.heading));
+        assert!(matches!(groups[2].heading, Heading::Node(_)));
+        let entry = &groups[2].entries[0];
+        assert_eq!(entry.claude_id, "vm/abc");
+        assert_eq!(entry.remote, Some(Status::Working));
+        assert_eq!(groups[2].heading.key(), "node:vm");
+        assert!(matches(&groups[2], entry, "vm tests"));
     }
 
     #[test]

@@ -572,6 +572,7 @@ fn heading_line(app: &App, group: &Group, width: usize) -> Line<'static> {
     // Teil).
     let (icon, label) = match &group.heading {
         Heading::Group(name) => (GROUP_ICON, head(name, room)),
+        Heading::Node(name) => (theme::ELSEWHERE.0, head(name, room)),
         Heading::Dir(cwd) => (
             if collapsed {
                 FOLDER_ICON
@@ -681,7 +682,7 @@ fn entry_line(app: &App, entry: &Entry, selected: bool, width: usize) -> Line<'s
     // (gespeichert).
     let name_style = if important {
         Style::default().fg(theme::IMPORTANT)
-    } else if session.is_some() || selected {
+    } else if session.is_some() || entry.remote.is_some() || selected {
         Style::default().fg(theme::TEXT)
     } else {
         Style::default().fg(theme::MUTED)

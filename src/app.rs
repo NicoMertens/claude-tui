@@ -520,6 +520,7 @@ impl App {
             .running
             .and_then(|id| self.session(id))
             .map(|s| s.status)
+            .or(entry.remote)
             .filter(|s| !matches!(s, Status::Idle | Status::Exited))
     }
 
@@ -579,7 +580,14 @@ impl App {
         self.save_state();
     }
 
+    /// Die gewählte Session dieses Rechners. Sessions auf Clients (`Entry::remote`) zählen nicht:
+    /// Öffnen, Markieren, Umbenennen usw. gelten nur für eigene.
     pub fn selected_entry(&self) -> Option<&Entry> {
+        self.selected_any().filter(|e| e.remote.is_none())
+    }
+
+    /// Die gewählte Zeile, auch eine Session auf einem Client.
+    fn selected_any(&self) -> Option<&Entry> {
         match self.visible_cursor()? {
             Cursor::Session(id) => list::flatten(&self.groups).find(|e| e.claude_id == id),
             Cursor::Heading(_) | Cursor::Notepad | Cursor::Todo | Cursor::Notes => None,
@@ -1073,6 +1081,7 @@ impl App {
                 entry.title.clone_from(title);
             }
         }
+        groups.extend(self.node_groups());
         let old = std::mem::replace(&mut self.groups, groups);
         self.list_dirty = false;
         self.last_list = Instant::now();
@@ -1826,7 +1835,14 @@ impl App {
                     .groups
                     .iter()
                     .find(|g| g.heading.key() == heading)
-                    .map(|g| g.entries.iter().map(|e| e.claude_id.clone()).collect())
+                    .map(|g| {
+                        // Sessions auf Clients lassen sich nicht markieren.
+                        g.entries
+                            .iter()
+                            .filter(|e| e.remote.is_none())
+                            .map(|e| e.claude_id.clone())
+                            .collect()
+                    })
                     .unwrap_or_default();
                 if ids.iter().all(|id| self.marked.contains(id)) {
                     for id in &ids {
@@ -1908,6 +1924,18 @@ impl App {
     }
 
     fn on_entry_key(&mut self, key: KeyEvent) -> Result<()> {
+        let remote = self
+            .selected_any()
+            .filter(|e| e.remote.is_some())
+            .map(|e| e.claude_id.clone());
+        if let Some(target) = remote {
+            // Läuft auf einem Client: hier nur ansehen.
+            if keys::destination(&key).is_some() {
+                let message = self.remote_entry_info(&target);
+                self.flash_notice(message);
+            }
+            return Ok(());
+        }
         let Some(entry) = self.selected_entry().cloned() else {
             return Ok(());
         };

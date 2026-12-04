@@ -57,6 +57,9 @@ pub enum Body {
         origin_title: String,
         cwd: String,
         prompt: String,
+        /// Eigener Titel der neuen Session in claude-tui (wie `Ctrl+A r`); ohne bleibt Claudes.
+        #[serde(default)]
+        title: Option<String>,
     },
     /// Client an Server: Ergebnis von `Start` — die Claude-ID der neuen Session oder ein Fehler.
     Started {

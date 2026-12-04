@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 
 use super::{App, Launch};
 use crate::{
+    list::{self, Group},
     menu::Menu,
     paths,
     remote::{
@@ -303,6 +304,17 @@ fn status_name(status: Status) -> &'static str {
     }
 }
 
+/// Zustand, wie der Client ihn meldet (`status_name`), zurück in einen [`Status`].
+fn remote_status(name: &str) -> Status {
+    match name {
+        "starting" => Status::Starting,
+        "working" => Status::Working,
+        "waiting" => Status::Waiting,
+        "exited" => Status::Exited,
+        _ => Status::Idle,
+    }
+}
+
 fn arg<'a>(args: &'a Value, name: &str) -> &'a str {
     args.get(name).and_then(Value::as_str).unwrap_or_default()
 }
@@ -370,8 +382,11 @@ fn tools(mode: Mode, has_origin: bool) -> Value {
                 "session_start",
                 "Start a new Claude Code session on a client machine in directory cwd (a path on \
                  that machine). The prompt is all the session gets: include what to do, where, and \
-                 what to report. Returns the target id <node>/<session-id>.",
-                json!({ "node": text, "cwd": text, "prompt": text }),
+                 what to report. title names the session in claude-tui on both machines: derive \
+                 it from this session's title (nodes shows it) plus the task, e.g. \"<own title> · \
+                 server tests\", so the two are easy to match. Returns the target id \
+                 <node>/<session-id>.",
+                json!({ "node": text, "cwd": text, "prompt": text, "title": text }),
                 &["node", "cwd", "prompt"],
             ),
             tool(
@@ -576,6 +591,8 @@ impl App {
             .unwrap_or_default();
         for event in events {
             changed = true;
+            // Rechner und ihre Sessions stehen in der Sessionliste.
+            self.list_dirty = true;
             self.on_link_event(event);
         }
         while let Ok((req, result)) = self.remote.finished.1.try_recv() {
@@ -687,6 +704,7 @@ impl App {
             }
         }
         self.remote.nodes.remove(key);
+        self.list_dirty = true;
     }
 
     /// Beendet Server bzw. Client; Port und Server bleiben fürs nächste Einrichten gespeichert.
@@ -718,6 +736,7 @@ impl App {
         }
         if restart {
             self.start_remote();
+            self.list_dirty = true;
             if let Some(error) = &self.remote.error {
                 self.notice = Some(error.clone());
             } else if self.remote.settings.mode != Mode::Off {
@@ -783,9 +802,10 @@ impl App {
                 origin_title,
                 cwd,
                 prompt,
+                title,
             } => {
                 let (session, error) =
-                    match self.start_for(&peer, origin, origin_title, &cwd, prompt) {
+                    match self.start_for(&peer, origin, origin_title, &cwd, prompt, title) {
                         Ok(id) => (Some(id), None),
                         Err(e) => (None, Some(format!("{e:#}"))),
                     };
@@ -1151,6 +1171,7 @@ impl App {
         origin_title: String,
         cwd: &str,
         prompt: String,
+        title: Option<String>,
     ) -> anyhow::Result<String> {
         anyhow::ensure!(
             self.remote.settings.mode == Mode::Client,
@@ -1195,6 +1216,15 @@ impl App {
              files with file_put / file_get, whole directories with dir_put / dir_get. Messages from the origin session are typed in here.]\
              \n\n{prompt}"
         );
+        // Eigener Titel wie mit Ctrl+A r; Claude Code und der `@name` bleiben unberührt.
+        if let Some(title) = title
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+        {
+            self.titles.insert(claude_id.clone(), title);
+            self.save_state();
+            self.list_dirty = true;
+        }
         self.remote.origins.insert(
             claude_id.clone(),
             Origin {
@@ -1524,7 +1554,7 @@ impl App {
                          claude-tui (Ctrl+A l) with this machine as server.",
                     ));
                 }
-                let mut out = String::new();
+                let mut out = format!("This session: \"{}\" on {own}\n", self.caller_title(caller));
                 for node in self.remote.nodes.values() {
                     let state = if node.online { "online" } else { "offline" };
                     out.push_str(&format!("{} ({state})\n", node.name));
@@ -1563,12 +1593,14 @@ impl App {
                     return Err(format!("{} is offline", found.name));
                 }
                 let req = self.remote.next_req();
+                let title = Some(arg(args, "title").trim().to_string()).filter(|t| !t.is_empty());
                 let body = Body::Start {
                     req,
                     origin: keys[0].clone(),
                     origin_title: self.caller_title(caller),
                     cwd: cwd.to_string(),
                     prompt: prompt.to_string(),
+                    title,
                 };
                 self.send_reliable(&peer, body);
                 self.remote
@@ -1845,6 +1877,49 @@ impl App {
     pub fn unread_of(&self, id: SessionId) -> usize {
         self.session(id)
             .map_or(0, |s| self.remote.unread([s.hook_id(), &s.claude_id]))
+    }
+
+    /// Server: je Client ein Abschnitt mit seinen Sessions, für die Sessionliste. Rechner ohne
+    /// Sessions erscheinen nur, solange sie verbunden sind.
+    pub(super) fn node_groups(&self) -> Vec<Group> {
+        if self.remote.settings.mode != Mode::Server {
+            return Vec::new();
+        }
+        let mut groups: Vec<Group> = self
+            .remote
+            .nodes
+            .values()
+            .filter(|n| n.online || !n.sessions.is_empty())
+            .map(|node| {
+                list::node_group(
+                    &node.name,
+                    node.sessions
+                        .iter()
+                        .map(|s| (s.id.clone(), s.title.clone(), remote_status(&s.status))),
+                )
+            })
+            .collect();
+        groups.sort_by_key(|g| g.heading.key().to_lowercase());
+        groups
+    }
+
+    /// Hinweis zu einer Session auf einem Client (`<Rechner>/<Claude-ID>`), z. B. bei Enter.
+    pub(super) fn remote_entry_info(&self, target: &str) -> String {
+        let found = target.split_once('/').and_then(|(node, id)| {
+            let (_, node) = self.remote.node_by_name(node)?;
+            let session = node.sessions.iter().find(|s| s.id == id)?;
+            Some((node, session))
+        });
+        match found {
+            Some((node, s)) => {
+                let state = if node.online { "" } else { ", machine offline" };
+                format!(
+                    "{} runs on {} in {} ({}{state})",
+                    s.title, node.name, s.cwd, s.status
+                )
+            }
+            None => format!("{target} runs on another machine"),
+        }
     }
 
     /// Vom Server gestartete Session (Kennzeichen in der Liste des Clients)?
