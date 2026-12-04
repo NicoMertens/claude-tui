@@ -466,12 +466,16 @@ fn client_loop(host: &str, port: u16, shared: Arc<Shared>) {
 }
 
 fn connect_once(host: &str, port: u16, shared: &Arc<Shared>) -> Result<()> {
-    let addr = (host, port)
+    // Alle Adressen probieren: `localhost` liefert unter Windows zuerst `::1`, der Server lauscht
+    // aber nur auf IPv4.
+    let addrs: Vec<_> = (host, port)
         .to_socket_addrs()
         .with_context(|| format!("unknown host {host}"))?
-        .next()
-        .with_context(|| format!("unknown host {host}"))?;
-    let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+        .collect();
+    anyhow::ensure!(!addrs.is_empty(), "unknown host {host}");
+    let stream = addrs
+        .iter()
+        .find_map(|addr| TcpStream::connect_timeout(addr, CONNECT_TIMEOUT).ok())
         .with_context(|| format!("cannot reach {host}:{port}"))?;
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
