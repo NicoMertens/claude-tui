@@ -577,7 +577,7 @@ Client als eigenen Titel wie `Ctrl+A r`.
 | `session_start` | Session auf einem Client starten: Rechner, Verzeichnis dort, Auftrag als Prompt |
 | `send` | Nachricht an eine Session auf einem Client (`<Rechner>/@name` oder `<Rechner>/<Session-ID>`) |
 | `inbox` / `wait_message` | eingegangene Nachrichten abholen bzw. auf eine warten |
-| `session_status` / `session_stop` | Zustand einer Remote-Session abfragen bzw. sie beenden |
+| `session_status` / `session_stop` | Zustand einer Remote-Session abfragen bzw. sie beenden; mit `delete` wird sie auf dem Client auch gelöscht (Protokoll samt Einträgen in claude-tui), sonst bleibt sie dort gespeichert |
 | `file_put` / `file_get` | eine Datei an die Remote-Session schicken bzw. von ihr holen |
 | `dir_put` / `dir_get` | einen Ordner dort bzw. hier auf den Stand der anderen Seite bringen |
 

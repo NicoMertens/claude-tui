@@ -413,8 +413,10 @@ fn tools(mode: Mode, has_origin: bool) -> Value {
             ),
             tool(
                 "session_stop",
-                "End a session on a client machine (its process; the session stays saved there).",
-                json!({ "target": text }),
+                "End a session on a client machine. Without delete it stays saved there and can \
+                 be resumed; with delete: true its transcript is removed too, so nothing of it is \
+                 left on that machine.",
+                json!({ "target": text, "delete": { "type": "boolean" } }),
                 &["target"],
             ),
             tool(
@@ -845,13 +847,19 @@ impl App {
                 };
                 self.finish_op(req, result);
             }
-            Body::Stop { session } => {
+            Body::Stop { session, delete } => {
                 let allowed = self
                     .remote
                     .origins
                     .get(&session)
                     .is_some_and(|o| o.peer == peer);
-                if let Some(id) = self.session_by_key(&session).filter(|_| allowed) {
+                if !allowed {
+                    return;
+                }
+                let running = self.session_by_key(&session);
+                if delete {
+                    self.delete_remote_started(&session, running);
+                } else if let Some(id) = running {
                     self.remove_process(id);
                 }
             }
@@ -1327,6 +1335,22 @@ impl App {
         }
     }
 
+    /// Client: Session im Auftrag des Servers endgültig löschen — Prozess, Protokoll, Einträge in
+    /// claude-tui sowie Auftraggeber und Postfach.
+    fn delete_remote_started(&mut self, key: &str, running: Option<SessionId>) {
+        let claude_id = running
+            .and_then(|id| self.session(id))
+            .map_or_else(|| key.to_string(), |s| s.claude_id.clone());
+        if let Err(e) = self.delete_session(&claude_id) {
+            self.flash_notice(format!("deleting a session for the server failed: {e:#}"));
+        }
+        for k in [key, claude_id.as_str()] {
+            self.remote.origins.remove(k);
+            self.remote.inbox.remove(k);
+        }
+        self.remote.save();
+    }
+
     /// Client: eigene Sessions an den Server melden, bei Änderungen bzw. alle
     /// [`SESSIONS_INTERVAL`].
     fn report_sessions(&mut self) {
@@ -1740,7 +1764,14 @@ impl App {
             }
             "session_stop" => {
                 let (peer, id) = self.resolve_target(arg(args, "target"))?;
-                self.send_reliable(&peer, Body::Stop { session: id });
+                let delete = args.get("delete").and_then(Value::as_bool).unwrap_or(false);
+                self.send_reliable(
+                    &peer,
+                    Body::Stop {
+                        session: id,
+                        delete,
+                    },
+                );
                 Ok(api::ok(self.sent_note(&peer)))
             }
             "file_put" | "file_get" => {

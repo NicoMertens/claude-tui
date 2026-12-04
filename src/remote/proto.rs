@@ -73,8 +73,13 @@ pub enum Body {
         from: String,
         text: String,
     },
-    /// Server an Client: Session beenden.
-    Stop { session: String },
+    /// Server an Client: Session beenden; mit `delete` auch ihr Protokoll löschen, sodass auf dem
+    /// Client nichts von ihr bleibt.
+    Stop {
+        session: String,
+        #[serde(default)]
+        delete: bool,
+    },
     /// Client an Server: laufende Sessions des Clients (vollständige Liste).
     Sessions { sessions: Vec<RemoteSession> },
     /// Datei schreiben: `path` relativ zum Arbeitsordner von `session`; der Inhalt folgt als
@@ -256,6 +261,16 @@ mod tests {
             assert_eq!(decode(&encode(&frame)), Some(frame));
         }
         assert_eq!(decode(b"{\"t\":\"unknown\"}"), None);
+        // Ältere Server schicken `Stop` ohne `delete`: nur beenden.
+        assert_eq!(
+            decode(b"{\"t\":\"data\",\"body\":{\"kind\":\"stop\",\"session\":\"x\"}}"),
+            Some(Frame::Data {
+                body: Body::Stop {
+                    session: "x".into(),
+                    delete: false
+                }
+            })
+        );
     }
 
     #[test]
