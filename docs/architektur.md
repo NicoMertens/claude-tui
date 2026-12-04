@@ -56,7 +56,7 @@ ratatui 0.29 (exakt 0.2.0) ausschließt — daher ratatui 0.30.
 | `mcp.rs` | `claude-tui mcp`: MCP-Server über stdin/stdout, den Claude Code je Session startet; reicht Werkzeugliste und Aufrufe per HTTP an die laufende claude-tui weiter, zerlegt `wait_message` in Abschnitte von 20 s und fragt Aufrufe mit `pending` über `poll` nach (mit Fortschrittsmeldungen, damit Claude Code lange Aufrufe nicht abbricht) |
 | `remote/config.rs` | `remote.json` (Rolle, Port, Server, Name, erlaubte Verzeichnisse, Höchstzahl Sessions), eigener Schlüssel (`remote-key.json`), gekoppelte Rechner (`remote-peers.json`), Kopplungscode |
 | `remote/wire.rs` | Noise-Handshake `XX_25519_ChaChaPoly_SHA256` über TCP, Rahmen mit Längenpräfix; eine Nachricht darf mehrere Noise-Rahmen umfassen (bis 4 MiB) |
-| `remote/proto.rs` | Nachrichten zwischen Server und Client (JSON): Hello, Kopplung, `Reliable` mit Quittung, `Data` ohne; Inhalte Start, Nachricht, Stop, Sessionliste, Dateien, Ordnerabgleich; Dateistücke binär |
+| `remote/proto.rs` | Nachrichten zwischen Server und Client (JSON): Hello, Kopplung, `Reliable` mit Quittung, `Data` ohne; Inhalte Start (mit Modell und Berechtigungsmodus), Nachricht, Stop, Sessionliste mit Angaben zum Client, Dateien, Ordnerliste, Ordnerabgleich; Dateistücke binär |
 | `remote/link.rs` | Verbindungen: Server nimmt an und fragt bei Unbekannten nach der Kopplung, Client verbindet sich mit wachsendem Abstand neu; Ping alle 20 s; Warteschlange `remote-outbox.json` für quittierte Nachrichten, Doppeltes wird verworfen |
 | `remote/files.rs` | Dateien in Teilstücken von 256 KiB: Pfade der Gegenseite auf den Arbeitsordner beschränken, in eine Teil-Datei schreiben und erst nach Prüfung von Größe und SHA-256 umbenennen; Ordnerabgleich (Liste, Ausschlüsse, Vergleich, Ziel mit Ergebnis) |
 | `remote/api.rs` | Brücke vom HTTP-Thread zur App: Aufruf in einen Kanal, Antwort abwarten (höchstens 60 s) |
@@ -313,8 +313,10 @@ Bedienung siehe [Bedienung](bedienung.md#andere-rechner-remote). Ablauf:
    davon, was `keep_days` nicht geändert wurde; der Server vergisst Clients, deren letzte
    Verbindung (`seen` in `remote-state.json`) länger als `forget_after_days` zurückliegt.
 
-Die Kennung im Handshake (`claude-tui remote 3`) bindet beide Seiten an dieselbe Fassung des
-Protokolls: Verschiedene Fassungen scheitern schon beim Verbinden statt mittendrin.
+Die Kennung im Handshake (`claude-tui remote 3`) bleibt ab jetzt gleich. Die Fassung des Protokolls
+steht in `Hello` (`proto::PROTOCOL`) neben der Version von claude-tui: Weicht sie ab, lehnt der
+Server mit `Rejected` ab und der Client meldet beide Versionen, statt dass die Verbindung mittendrin
+an unbekannten Nachrichten scheitert.
 
 Unter Windows gelten Lese- und Schreibgrenzen eines Sockets nur für das Handle, an dem sie gesetzt
 werden, nicht für dessen Klone — Leser und Schreiber setzen ihre Grenzen deshalb selbst

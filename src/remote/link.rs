@@ -374,11 +374,23 @@ fn serve_client(stream: TcpStream, shared: &Arc<Shared>) -> Result<()> {
     let raw = stream.try_clone()?;
     let mut conn = wire::accept(stream, &shared.identity)?;
     let peer = config::hex(&conn.remote_key);
-    let Some(Frame::Hello { name, .. }) = proto::decode(&conn.reader.recv()?) else {
+    let Some(Frame::Hello {
+        name,
+        version,
+        protocol,
+    }) = proto::decode(&conn.reader.recv()?)
+    else {
         bail!("no hello");
     };
     let name = clean_name(&name);
     conn.writer.send(&proto::encode(&hello(shared)))?;
+    if protocol != proto::PROTOCOL {
+        let reason = mismatch("client", &version, protocol);
+        let _ = conn.writer.send(&proto::encode(&Frame::Rejected {
+            reason: reason.clone(),
+        }));
+        bail!("{name}: {reason}");
+    }
     let known = lock(&shared.peers).get(&peer).is_some();
     if !known {
         let code = config::pairing_code(&shared.identity.public, &conn.remote_key);
@@ -424,7 +436,18 @@ fn hello(shared: &Shared) -> Frame {
     Frame::Hello {
         name: shared.name.clone(),
         version: env!("CARGO_PKG_VERSION").to_string(),
+        protocol: proto::PROTOCOL,
     }
+}
+
+/// Meldung, wenn die Gegenseite (`other`: „client“ bzw. „server“) eine andere Protokollfassung hat.
+fn mismatch(other: &str, version: &str, protocol: u32) -> String {
+    format!(
+        "the {other} runs claude-tui {version} (protocol {protocol}), this machine {} (protocol \
+         {}) – update both to the same version",
+        env!("CARGO_PKG_VERSION"),
+        proto::PROTOCOL
+    )
 }
 
 /// Name der Gegenstelle für die Anzeige: ohne Steuerzeichen, gekürzt.
@@ -492,9 +515,17 @@ fn connect_once(host: &str, port: u16, shared: &Arc<Shared>) -> Result<()> {
         }
     }
     conn.writer.send(&proto::encode(&hello(shared)))?;
-    let Some(Frame::Hello { name, .. }) = proto::decode(&conn.reader.recv()?) else {
+    let Some(Frame::Hello {
+        name,
+        version,
+        protocol,
+    }) = proto::decode(&conn.reader.recv()?)
+    else {
         bail!("no hello from the server");
     };
+    if protocol != proto::PROTOCOL {
+        bail!("{}", mismatch("server", &version, protocol));
+    }
     let name = clean_name(&name);
     loop {
         if shared.stop.load(Ordering::SeqCst) {

@@ -102,7 +102,8 @@ impl ListHits {
 /// Wie ein Claude-Prozess gestartet wird.
 enum Launch {
     /// Neue Session mit vorgegebener ID (`--session-id`), damit sie sich später fortsetzen lässt.
-    New,
+    /// Dazu weitere, bereits geprüfte Argumente für Claude Code.
+    New(Vec<String>),
     /// Gespeicherte Session fortsetzen (`--resume`).
     Resume(String),
     /// Laufende Hintergrund-Session (Claude-ID, Job-ID) öffnen (`claude attach`); `--resume`
@@ -2076,11 +2077,11 @@ impl App {
     fn on_dir_chosen(&mut self, dir: PathBuf, target: Target) -> Result<()> {
         match target {
             Target::Window(slot) => {
-                let id = self.spawn(&dir, Launch::New)?;
+                let id = self.spawn(&dir, Launch::New(Vec::new()))?;
                 self.place(id, slot);
             }
             Target::PickWindow if self.windows.count() == 0 => {
-                let id = self.spawn(&dir, Launch::New)?;
+                let id = self.spawn(&dir, Launch::New(Vec::new()))?;
                 self.place(id, 0);
             }
             Target::PickWindow => self.open_pick(Purpose::NewSession(dir)),
@@ -2223,7 +2224,7 @@ impl App {
     fn place_for(&mut self, purpose: Option<Purpose>, spot: Spot) -> Result<()> {
         match purpose {
             Some(Purpose::NewSession(dir)) => {
-                let id = self.spawn(&dir, Launch::New)?;
+                let id = self.spawn(&dir, Launch::New(Vec::new()))?;
                 self.show_at(Pane::Session(id), spot);
             }
             Some(Purpose::Show(pane)) => self.show_at(pane, spot),
@@ -2804,9 +2805,10 @@ impl App {
         // IDs stammen aus Dateinamen bzw. Dateien unter `~/.claude` und gehen als Argumente an die
         // Shell: nur gültige Formen, damit weder Shell-Code noch eine Option (`--…`) daraus wird.
         let (claude_id, mut extra, attach) = match launch {
-            Launch::New => {
+            Launch::New(more) => {
                 let claude_id = uuid::Uuid::new_v4().to_string();
-                let args = vec!["--session-id".to_string(), claude_id.clone()];
+                let mut args = vec!["--session-id".to_string(), claude_id.clone()];
+                args.extend(more);
                 (claude_id, args, false)
             }
             Launch::Resume(claude_id) => {

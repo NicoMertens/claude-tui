@@ -19,7 +19,9 @@ use snow::{params::NoiseParams, StatelessTransportState};
 use super::config::Identity;
 
 const PATTERN: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
-/// Bindet den Handshake an dieses Protokoll; eine andere Fassung scheitert schon dort.
+/// Bindet den Handshake an dieses Protokoll. Bleibt ab jetzt gleich: Die Fassung steht in `Hello`
+/// (`proto::PROTOCOL`), damit ein Unterschied eine verständliche Meldung ergibt statt eines
+/// gescheiterten Handshakes.
 const PROLOGUE: &[u8] = b"claude-tui remote 3";
 const MAX_FRAME: usize = u16::MAX as usize;
 const TAG_LEN: usize = 16;

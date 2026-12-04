@@ -575,16 +575,17 @@ Client als eigenen Titel wie `Ctrl+A r`.
 
 | Werkzeug | Wirkung |
 |---|---|
-| `nodes` | Clients mit ihren Sessions |
-| `session_start` | Session auf einem Client starten: Rechner, Verzeichnis dort, Auftrag als Prompt |
+| `nodes` | Clients mit ihren Sessions, dazu je Client Version, Betriebssystem, erlaubte Verzeichnisse und Höchstzahl der Sessions |
+| `session_start` | Session auf einem Client starten: Rechner, Verzeichnis dort, Auftrag als Prompt; optional `model` und `permission_mode` (`default`, `acceptEdits`, `plan`, `auto` — Modi ganz ohne Rückfragen nur am Client selbst) |
 | `send` | Nachricht an eine Session auf einem Client (`<Rechner>/@name` oder `<Rechner>/<Session-ID>`) |
-| `inbox` / `wait_message` | eingegangene Nachrichten abholen bzw. auf eine warten |
+| `inbox` / `wait_message` | eingegangene Nachrichten abholen bzw. auf eine warten; `wait_message` mit `from` nur auf Nachrichten, deren Absender den Text enthält (Rechner, Session-ID oder Titel) |
 | `session_status` / `session_stop` | Zustand einer Remote-Session abfragen bzw. sie beenden; mit `delete` wird sie auf dem Client auch gelöscht (Protokoll samt Einträgen in claude-tui), sonst bleibt sie dort gespeichert. `session_stop` wartet auf die Antwort des Clients und meldet einen Fehler (etwa „not running“) zurück |
 | `file_put` / `file_get` | eine Datei an die Remote-Session schicken bzw. von ihr holen |
 | `dir_put` / `dir_get` | einen Ordner dort bzw. hier auf den Stand der anderen Seite bringen |
+| `dir_list` | Dateien eines Ordners auf der anderen Seite mit Größe auflisten, ohne etwas zu übertragen (höchstens 500 einzeln) |
 
 Eine vom Server gestartete Session hat `send`, `inbox`, `wait_message`, `file_put`, `file_get`,
-`dir_put` und `dir_get` mit dem Ziel `origin`, der auftraggebenden Session. Nachrichten tippt
+`dir_put`, `dir_get` und `dir_list` mit dem Ziel `origin`, der auftraggebenden Session. Nachrichten tippt
 claude-tui von selbst als Prompt ein (`[claude-tui message from …]`), sobald die Empfängerin fertig
 ist und 3 s lang nichts getippt wurde — eine Session kann also ihren Zug beenden, statt zu warten.
 Kommt eine neue Session gar nicht bis zu ihrem Auftrag, meldet der Client das der auftraggebenden
@@ -607,7 +608,7 @@ Code eine eigene Anmeldung, und das Verzeichnis muss dort schon vertraut sein (C
 beim Start danach, und die Session wartet). Ein Client nimmt höchstens 4 Sessions des Servers an;
 `remote.json` im Konfigurationsordner kann das (`max_sessions`) und die erlaubten Verzeichnisse
 (`allowed_roots`) ändern. Server und Client brauchen dieselbe Protokollfassung — nach einem Update
-beide aktualisieren.
+beide aktualisieren; sonst nennt die Statusleiste des Clients beide Versionen.
 
 **Aufräumen:** Beendete Sessions des Servers stehen auf dem Server weiter in der Gruppe des Clients
 (`○`, Zustand `exited`) und lassen sich dort mit `Entf` löschen. Von selbst löscht der Client sie,

@@ -39,7 +39,8 @@ const TRANSPORT_RETRIES: u32 = 5;
 const INSTRUCTIONS: &str = "Tools to work with Claude Code sessions on other machines through \
 claude-tui. On the server machine: list client machines (nodes), start a session there with \
 everything it needs in the prompt (session_start), message it (send), copy files (file_put, \
-file_get) or bring whole directories up to date, sending only what changed (dir_put, dir_get). \
+file_get), look into directories there (dir_list) or bring whole directories up to date, \
+sending only what changed (dir_put, dir_get). \
 Replies arrive on their own: when this session is idle, claude-tui types them in as a \
 prompt starting with [claude-tui message …], so you can end your turn instead of waiting; \
 wait_message blocks for a reply instead. In a session started by the server: report progress and \
@@ -222,10 +223,11 @@ fn wait_message(args: &Value, cancelled: &AtomicBool, progress: impl Fn(u64)) ->
         if left == 0 || cancelled.load(Ordering::SeqCst) {
             return json!({ "text": "No message arrived." });
         }
-        let answer = call_retrying(
-            "wait_message",
-            &json!({ "timeout_seconds": left.min(WAIT_SLICE) }),
-        );
+        let mut slice = json!({ "timeout_seconds": left.min(WAIT_SLICE) });
+        if let Some(from) = args.get("from") {
+            slice["from"] = from.clone();
+        }
+        let answer = call_retrying("wait_message", &slice);
         if answer.get("empty").is_none() {
             return answer;
         }

@@ -10,6 +10,10 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Fassung dieser Nachrichten. Beide Seiten nennen sie in `Hello`; weichen sie ab, endet die
+/// Verbindung mit einer Meldung, welche Seite welche Version hat.
+pub const PROTOCOL: u32 = 3;
+
 /// Erstes Byte einer binären Nachricht mit einem Dateistück.
 const CHUNK_TAG: u8 = 1;
 /// Kennbyte, `req` (8 Bytes), `reply` (1 Byte).
@@ -21,6 +25,8 @@ pub enum Frame {
     Hello {
         name: String,
         version: String,
+        #[serde(default)]
+        protocol: u32,
     },
     /// Server an einen noch nicht gekoppelten Client: wartet auf Bestätigung, Code zum Vergleich.
     Pending {
@@ -57,9 +63,8 @@ pub enum Body {
         origin_title: String,
         cwd: String,
         prompt: String,
-        /// Eigener Titel der neuen Session in claude-tui (wie `Ctrl+A r`); ohne bleibt Claudes.
         #[serde(default)]
-        title: Option<String>,
+        options: StartOptions,
     },
     /// Client an Server: Ergebnis von `Start` — die Claude-ID der neuen Session oder ein Fehler.
     Started {
@@ -85,7 +90,11 @@ pub enum Body {
     /// Client an Server: Ergebnis von `Stop`.
     Stopped { req: u64, error: Option<String> },
     /// Client an Server: laufende Sessions des Clients (vollständige Liste).
-    Sessions { sessions: Vec<RemoteSession> },
+    Sessions {
+        sessions: Vec<RemoteSession>,
+        #[serde(default)]
+        info: Option<ClientInfo>,
+    },
     /// Datei schreiben: `path` relativ zum Arbeitsordner von `session`; der Inhalt folgt als
     /// `FileOpen`, `FileChunk` …, `FileClose` mit demselben `req`.
     FilePut {
@@ -115,6 +124,19 @@ pub enum Body {
         path: String,
         exclude: Vec<String>,
         delete: bool,
+    },
+    /// Ordner nur ansehen: die Gegenseite antwortet mit `DirListed`.
+    DirList {
+        req: u64,
+        session: String,
+        path: String,
+        exclude: Vec<String>,
+    },
+    /// Antwort auf `DirList`: Übersicht als Text oder Fehler.
+    DirListed {
+        req: u64,
+        error: Option<String>,
+        listing: String,
     },
     /// Dateien des Zielordners (in Teilen; `last` beim letzten).
     DirEntries {
@@ -166,6 +188,28 @@ pub enum Body {
         error: Option<String>,
         detail: String,
     },
+}
+
+/// Was der Server über einen Client wissen sollte, bevor er dort arbeiten lässt.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientInfo {
+    pub version: String,
+    /// Betriebssystem (`windows`, `linux`, `macos`).
+    pub os: String,
+    /// Nur hier darf der Server Sessions starten; leer = überall.
+    pub allowed_roots: Vec<String>,
+    pub max_sessions: usize,
+}
+
+/// Wie eine Session für den Server startet; alles optional.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartOptions {
+    /// Eigener Titel der neuen Session in claude-tui (wie `Ctrl+A r`); ohne bleibt Claudes.
+    pub title: Option<String>,
+    /// Modell für Claude Code (`--model`).
+    pub model: Option<String>,
+    /// Berechtigungsmodus für Claude Code (`--permission-mode`).
+    pub permission_mode: Option<String>,
 }
 
 /// Datei in einem Ordner, wie ein Abgleich sie vergleicht.
@@ -239,6 +283,7 @@ mod tests {
             Frame::Hello {
                 name: "vm".into(),
                 version: "1.0".into(),
+                protocol: PROTOCOL,
             },
             Frame::Welcome,
             Frame::Reliable {
@@ -251,6 +296,7 @@ mod tests {
             },
             Frame::Data {
                 body: Body::Sessions {
+                    info: Some(ClientInfo::default()),
                     sessions: vec![RemoteSession {
                         id: "x".into(),
                         title: "t".into(),

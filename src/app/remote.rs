@@ -37,7 +37,7 @@ use crate::{
         config::{self, Identity, Peers},
         files::{self, DirTarget, Incoming},
         link::{ClientState, Event, Link},
-        proto::{Body, DirEntry, RemoteSession},
+        proto::{Body, ClientInfo, DirEntry, RemoteSession, StartOptions},
         Mode, Settings,
     },
     remotepick::{Choice, RemotePicker},
@@ -65,6 +65,9 @@ const HANDED_MAX: Duration = Duration::from_secs(30);
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
+/// So viele Dateien nennt `dir_list` höchstens einzeln.
+const LIST_MAX: usize = 500;
+
 /// So viele Einträge gehen je Nachricht einer Ordnerliste bzw. Löschliste.
 const ENTRIES_PER_MESSAGE: usize = 1000;
 
@@ -89,6 +92,8 @@ pub struct Node {
     pub name: String,
     pub online: bool,
     pub sessions: Vec<RemoteSession>,
+    /// Wie der Client sich zuletzt beschrieben hat.
+    pub info: Option<ClientInfo>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -162,6 +167,8 @@ struct Handed {
 
 struct Waiter {
     session: String,
+    /// Nur Nachrichten, deren Absender dies enthält (ohne Groß-/Kleinschreibung).
+    from: Option<String>,
     reply: Sender<Value>,
     until: Instant,
 }
@@ -365,6 +372,11 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     })
 }
 
+const DIR_LIST: &str = "List the files in a directory on the other machine (remote_path, relative \
+     to the target session's directory; default the directory itself), recursively with size, \
+     without copying anything: to check what is there before or after dir_put / dir_get. exclude \
+     as for dir_put.";
+
 /// Gemeinsamer Teil der Beschreibung von `dir_put` und `dir_get`.
 const DIR_SYNC: &str = "Only files that are missing or differ in size or modification time are \
      copied, so calling it again after an interruption or a failure continues where it stopped. \
@@ -393,8 +405,10 @@ fn tools(mode: Mode, has_origin: bool) -> Value {
     let wait = tool(
         "wait_message",
         "Block until a message for this session arrives and return it (default 600 s, at most \
-         3600 s). Without waiting, messages are typed into this session as a prompt once it is idle.",
-        json!({ "timeout_seconds": { "type": "integer" } }),
+         3600 s). from: only messages whose sender (as shown in [from …]) contains this text, \
+         e.g. a machine, session id or title; the others stay queued. Without waiting, messages \
+         are typed into this session as a prompt once it is idle.",
+        json!({ "timeout_seconds": { "type": "integer" }, "from": text }),
         &[],
     );
     let inbox = tool(
@@ -418,9 +432,18 @@ fn tools(mode: Mode, has_origin: bool) -> Value {
                  that machine). The prompt is all the session gets: include what to do, where, and \
                  what to report. title names the session in claude-tui on both machines: derive \
                  it from this session's title (nodes shows it) plus the task, e.g. \"<own title> · \
-                 server tests\", so the two are easy to match. Returns the target id \
-                 <node>/<session-id>.",
-                json!({ "node": text, "cwd": text, "prompt": text, "title": text }),
+                 server tests\", so the two are easy to match. Optional: model (Claude Code \
+                 --model, e.g. sonnet) and permission_mode (default, acceptEdits, plan or auto) — \
+                 nobody may be at that machine to answer permission prompts, so pick a mode that \
+                 lets the task run. Returns the target id <node>/<session-id>.",
+                json!({
+                    "node": text,
+                    "cwd": text,
+                    "prompt": text,
+                    "title": text,
+                    "model": text,
+                    "permission_mode": { "type": "string", "enum": PERMISSION_MODES },
+                }),
                 &["node", "cwd", "prompt"],
             ),
             tool(
@@ -470,6 +493,15 @@ fn tools(mode: Mode, has_origin: bool) -> Value {
                 &["target", "remote_path", "local_path"],
             ),
             tool(
+                "dir_list",
+                DIR_LIST,
+                json!({
+                    "target": text, "remote_path": text,
+                    "exclude": { "type": "array", "items": { "type": "string" } },
+                }),
+                &["target"],
+            ),
+            tool(
                 "dir_put",
                 &format!(
                     "Bring a directory on the target session's machine (remote_path, relative to \
@@ -493,6 +525,15 @@ fn tools(mode: Mode, has_origin: bool) -> Value {
             ),
         ]),
         Mode::Client if has_origin => json!([
+            tool(
+                "dir_list",
+                DIR_LIST,
+                json!({
+                    "remote_path": text,
+                    "exclude": { "type": "array", "items": { "type": "string" } },
+                }),
+                &[],
+            ),
             tool(
                 "send",
                 "Send a message to the session that started this one (target \"origin\", the \
@@ -593,6 +634,7 @@ impl App {
                                 name: peer.name,
                                 online: false,
                                 sessions: Vec::new(),
+                                info: None,
                             },
                         );
                     }
@@ -674,6 +716,7 @@ impl App {
                         name: name.clone(),
                         online: true,
                         sessions: Vec::new(),
+                        info: None,
                     });
                     node.name = name.clone();
                     node.online = true;
@@ -911,10 +954,10 @@ impl App {
                 origin_title,
                 cwd,
                 prompt,
-                title,
+                options,
             } => {
                 let (session, error) =
-                    match self.start_for(&peer, origin, origin_title, &cwd, prompt, title) {
+                    match self.start_for(&peer, origin, origin_title, &cwd, prompt, options) {
                         Ok(id) => (Some(id), None),
                         Err(e) => (None, Some(format!("{e:#}"))),
                     };
@@ -977,9 +1020,12 @@ impl App {
                 }
                 None => {}
             },
-            Body::Sessions { sessions } => {
+            Body::Sessions { sessions, info } => {
                 if let Some(node) = self.remote.nodes.get_mut(&peer) {
                     node.sessions = sessions;
+                    if info.is_some() {
+                        node.info = info;
+                    }
                 }
             }
             Body::FilePut {
@@ -1005,6 +1051,23 @@ impl App {
                     Ok(source) => self.stream_file(peer, req, true, source),
                     Err(e) => self.file_result(&peer, req, Err(format!("{e:#}"))),
                 }
+            }
+            Body::DirList {
+                req,
+                session,
+                path,
+                exclude,
+            } => self.list_dir(peer, req, &session, &path, exclude),
+            Body::DirListed {
+                req,
+                error,
+                listing,
+            } => {
+                let result = match error {
+                    None => api::ok(listing),
+                    Some(e) => api::error(&e),
+                };
+                self.finish_op(req, result);
             }
             Body::DirPut { req, session, path } => {
                 let target = self
@@ -1303,7 +1366,7 @@ impl App {
         origin_title: String,
         cwd: &str,
         prompt: String,
-        title: Option<String>,
+        options: StartOptions,
     ) -> anyhow::Result<String> {
         anyhow::ensure!(
             self.remote.settings.mode == Mode::Client,
@@ -1324,7 +1387,8 @@ impl App {
             running < self.remote.settings.max_sessions,
             "this machine already runs {running} sessions for the server"
         );
-        let id = self.spawn(&dir, Launch::New)?;
+        let args = launch_args(&options).map_err(anyhow::Error::msg)?;
+        let id = self.spawn(&dir, Launch::New(args))?;
         let claude_id = self
             .session(id)
             .map(|s| s.claude_id.clone())
@@ -1349,7 +1413,8 @@ impl App {
              \n\n{prompt}"
         );
         // Eigener Titel wie mit Ctrl+A r; Claude Code und der `@name` bleiben unberührt.
-        if let Some(title) = title
+        if let Some(title) = options
+            .title
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty())
         {
@@ -1545,6 +1610,21 @@ impl App {
         result
     }
 
+    /// Client: Beschreibung für den Server.
+    fn client_info(&self) -> ClientInfo {
+        let settings = &self.remote.settings;
+        ClientInfo {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            os: std::env::consts::OS.to_string(),
+            allowed_roots: settings
+                .allowed_roots
+                .iter()
+                .map(|r| r.display().to_string())
+                .collect(),
+            max_sessions: settings.max_sessions,
+        }
+    }
+
     /// Client: eigene Sessions an den Server melden, bei Änderungen bzw. alle
     /// [`SESSIONS_INTERVAL`].
     fn report_sessions(&mut self) {
@@ -1598,6 +1678,7 @@ impl App {
                 &server,
                 Body::Sessions {
                     sessions: sessions.clone(),
+                    info: Some(self.client_info()),
                 },
             )
         {
@@ -1674,7 +1755,7 @@ impl App {
                 .session_by_key(&waiter.session)
                 .and_then(|id| self.keys_of(id))
                 .unwrap_or_else(|| [waiter.session.clone(), waiter.session.clone()]);
-            match self.take_messages(&keys) {
+            match self.take_messages(&keys, waiter.from.as_deref()) {
                 Some(answer) => {
                     let _ = waiter.reply.send(answer);
                 }
@@ -1686,11 +1767,21 @@ impl App {
     /// Alle wartenden Nachrichten einer Session als Antwort; `None`, wenn keine da sind. Sie
     /// bleiben vorgemerkt, bis der MCP-Server den Empfang mit `ack` bestätigt — kommt die Antwort
     /// nicht an (Verbindung weg, Aufruf abgebrochen), stellt `remote_tick` sie erneut zu.
-    fn take_messages(&mut self, keys: &[String; 2]) -> Option<Value> {
+    fn take_messages(&mut self, keys: &[String; 2], from: Option<&str>) -> Option<Value> {
+        let from = from.map(str::to_lowercase);
+        let wanted = |m: &Message| {
+            from.as_ref()
+                .is_none_or(|f| m.from.to_lowercase().contains(f))
+        };
         let mut messages = Vec::new();
         for key in keys {
             if let Some(queue) = self.remote.inbox.remove(key) {
-                messages.extend(queue);
+                let (take, keep): (VecDeque<Message>, VecDeque<Message>) =
+                    queue.into_iter().partition(|m| wanted(m));
+                messages.extend(take);
+                if !keep.is_empty() {
+                    self.remote.inbox.insert(key.clone(), keep);
+                }
             }
         }
         if messages.is_empty() {
@@ -1781,7 +1872,8 @@ impl App {
             return;
         }
         if tool == "wait_message" {
-            if let Some(answer) = self.take_messages(&keys) {
+            let from = Some(arg(&args, "from").trim().to_string()).filter(|f| !f.is_empty());
+            if let Some(answer) = self.take_messages(&keys, from.as_deref()) {
                 let _ = reply.send(answer);
                 return;
             }
@@ -1792,6 +1884,7 @@ impl App {
                 .clamp(1, WAIT_MAX);
             self.remote.waiters.push(Waiter {
                 session,
+                from,
                 reply,
                 until: Instant::now() + Duration::from_secs(secs),
             });
@@ -1825,7 +1918,7 @@ impl App {
                 Err("unknown or expired operation".to_string())
             }
             "inbox" => Ok(self
-                .take_messages(keys)
+                .take_messages(keys, None)
                 .unwrap_or_else(|| api::ok("No messages."))),
             _ if mode == Mode::Server => self.server_tool(tool, args, keys, caller),
             _ if mode == Mode::Client && has_origin => self.client_tool(tool, args, keys, caller),
@@ -1886,6 +1979,18 @@ impl App {
                 for node in self.remote.nodes.values() {
                     let state = if node.online { "online" } else { "offline" };
                     out.push_str(&format!("{} ({state})\n", node.name));
+                    if let Some(info) = &node.info {
+                        let roots = if info.allowed_roots.is_empty() {
+                            "anywhere".to_string()
+                        } else {
+                            info.allowed_roots.join(", ")
+                        };
+                        out.push_str(&format!(
+                            "  claude-tui {} on {}; sessions allowed in: {roots}; at most {} at a \
+                             time\n",
+                            info.version, info.os, info.max_sessions
+                        ));
+                    }
                     for s in &node.sessions {
                         let mine = if s
                             .origin
@@ -1925,14 +2030,22 @@ impl App {
                     return Err(format!("{} is offline", found.name));
                 }
                 let req = self.remote.next_req();
-                let title = Some(arg(args, "title").trim().to_string()).filter(|t| !t.is_empty());
+                let given =
+                    |name| Some(arg(args, name).trim().to_string()).filter(|t| !t.is_empty());
+                let options = StartOptions {
+                    title: given("title"),
+                    model: given("model"),
+                    permission_mode: given("permission_mode"),
+                };
+                // Prüft der Client auch; so kommt ein Fehler gleich zurück.
+                launch_args(&options)?;
                 let body = Body::Start {
                     req,
                     origin: keys[0].clone(),
                     origin_title: self.caller_title(caller),
                     cwd: cwd.to_string(),
                     prompt: prompt.to_string(),
-                    title,
+                    options,
                 };
                 self.send_reliable(&peer, body);
                 self.remote
@@ -1989,6 +2102,10 @@ impl App {
                 let (peer, id) = self.resolve_target(arg(args, "target"))?;
                 self.start_dir_op(tool, args, caller, peer, id)
             }
+            "dir_list" => {
+                let (peer, id) = self.resolve_target(arg(args, "target"))?;
+                self.start_dir_list(args, peer, id)
+            }
             _ => Err(format!("unknown tool {tool}")),
         }
     }
@@ -2039,6 +2156,7 @@ impl App {
             "dir_put" | "dir_get" => {
                 self.start_dir_op(tool, args, caller, origin.peer, origin.session)
             }
+            "dir_list" => self.start_dir_list(args, origin.peer, origin.session),
             _ => Err(format!("unknown tool {tool}")),
         }
     }
@@ -2061,6 +2179,100 @@ impl App {
             .link
             .as_ref()
             .is_some_and(|l| l.connected().iter().any(|(k, _)| k == peer))
+    }
+
+    /// `dir_list`: Ordner auf der Gegenseite ansehen; die Antwort holt `poll` ab.
+    fn start_dir_list(
+        &mut self,
+        args: &Value,
+        peer: String,
+        session: String,
+    ) -> Result<Value, String> {
+        if !self.is_online(&peer) {
+            return Err("the machine is offline".to_string());
+        }
+        let path = match arg(args, "remote_path").trim() {
+            "" => ".".to_string(),
+            path => path.to_string(),
+        };
+        let exclude: Vec<String> = args
+            .get("exclude")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        let req = self.remote.next_req();
+        self.send_data(
+            &peer,
+            Body::DirList {
+                req,
+                session,
+                path,
+                exclude,
+            },
+        );
+        self.remote
+            .pending
+            .insert(req, (Op::Get { peer }, Instant::now()));
+        Ok(api::pending(req))
+    }
+
+    /// Antwort auf `DirList`; das Durchsuchen läuft in einem eigenen Thread.
+    fn list_dir(
+        &mut self,
+        peer: String,
+        req: u64,
+        session: &str,
+        path: &str,
+        exclude: Vec<String>,
+    ) {
+        let root = match self.file_target(&peer, session, path) {
+            Ok(root) if root.is_dir() => root,
+            Ok(root) => {
+                let error = Some(format!("no directory {}", root.display()));
+                let listing = String::new();
+                self.send_data(
+                    &peer,
+                    Body::DirListed {
+                        req,
+                        error,
+                        listing,
+                    },
+                );
+                return;
+            }
+            Err(e) => {
+                let error = Some(format!("{e:#}"));
+                let listing = String::new();
+                self.send_data(
+                    &peer,
+                    Body::DirListed {
+                        req,
+                        error,
+                        listing,
+                    },
+                );
+                return;
+            }
+        };
+        let Some(link) = self.remote.link.clone() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let (error, listing) = match files::scan(&root, &exclude) {
+                Ok(entries) => (None, files::listing(&entries, LIST_MAX)),
+                Err(e) => (Some(format!("{e:#}")), String::new()),
+            };
+            link.send_paced(
+                &peer,
+                Body::DirListed {
+                    req,
+                    error,
+                    listing,
+                },
+            );
+        });
     }
 
     fn start_dir_op(
@@ -2266,6 +2478,36 @@ impl App {
     pub fn is_remote_started(&self, claude_id: &str) -> bool {
         self.remote.is_remote_started([claude_id, claude_id])
     }
+}
+
+/// Berechtigungsmodi, die ein Server für eine Session auf dem Client wählen darf. Ohne Rückfragen
+/// (`bypassPermissions`, `dontAsk`) entscheidet nur der Mensch am Client selbst.
+const PERMISSION_MODES: [&str; 4] = ["default", "acceptEdits", "plan", "auto"];
+
+/// Argumente für Claude Code aus den Startoptionen. Sie gehen durch die Shell: nur bekannte Modi,
+/// Modellnamen nur aus Buchstaben, Ziffern, `.`, `-` und `_`.
+fn launch_args(options: &StartOptions) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    if let Some(model) = &options.model {
+        let valid = model.len() <= 64
+            && model
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+        if !valid {
+            return Err(format!("invalid model {model:?}"));
+        }
+        args.extend(["--model".to_string(), model.clone()]);
+    }
+    if let Some(mode) = &options.permission_mode {
+        if !PERMISSION_MODES.contains(&mode.as_str()) {
+            return Err(format!(
+                "permission_mode must be one of {}",
+                PERMISSION_MODES.join(", ")
+            ));
+        }
+        args.extend(["--permission-mode".to_string(), mode.clone()]);
+    }
+    Ok(args)
 }
 
 /// Jetzt in ms seit 1970.
@@ -2642,11 +2884,34 @@ mod tests {
     }
 
     #[test]
+    fn launch_args_accept_only_safe_values() {
+        let options = |model: Option<&str>, mode: Option<&str>| StartOptions {
+            title: None,
+            model: model.map(str::to_string),
+            permission_mode: mode.map(str::to_string),
+        };
+        assert_eq!(launch_args(&options(None, None)), Ok(Vec::new()));
+        assert_eq!(
+            launch_args(&options(Some("claude-sonnet-5-5"), Some("acceptEdits"))),
+            Ok(vec![
+                "--model".to_string(),
+                "claude-sonnet-5-5".to_string(),
+                "--permission-mode".to_string(),
+                "acceptEdits".to_string(),
+            ])
+        );
+        assert!(launch_args(&options(Some("opus; rm -rf ~"), None)).is_err());
+        assert!(launch_args(&options(None, Some("bypassPermissions"))).is_err());
+        assert!(launch_args(&options(None, Some("dontAsk"))).is_err());
+    }
+
+    #[test]
     fn only_clients_offline_long_enough_are_forgotten() {
         let node = |name: &str, online| Node {
             name: name.into(),
             online,
             sessions: Vec::new(),
+            info: None,
         };
         let nodes = BTreeMap::from([
             ("a".to_string(), node("old", false)),

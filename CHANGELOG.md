@@ -12,7 +12,11 @@ jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als
 - `session_stop` und `Entf` melden zurück, ob der Client die Session beendet bzw. gelöscht hat.
 - Beendete Remote-Sessions bleiben auf dem Server in der Gruppe ihres Clients sichtbar und lassen sich dort löschen.
 - Automatisch aufräumen: Der Client löscht beendete Sessions des Servers nach 14 Tagen, der Server vergisst Clients nach 30 Tagen ohne Verbindung (einstellbar in `remote.json`).
-- Neue Protokollfassung: Server und Client müssen beide auf 1.20.0 sein.
+- Neue Protokollfassung: Server und Client müssen beide auf 1.20.0 sein. Künftig nennt der Client bei verschiedenen Fassungen beide Versionen, statt dass die Verbindung ohne Grund scheitert.
+- `session_start` kann Modell (`model`) und Berechtigungsmodus (`permission_mode`: `default`, `acceptEdits`, `plan`, `auto`) der Remote-Session wählen.
+- `nodes` zeigt je Client Version, Betriebssystem, erlaubte Verzeichnisse und die Höchstzahl der Sessions.
+- `dir_list` listet einen Ordner auf der anderen Seite mit Dateigrößen, ohne etwas zu übertragen.
+- `wait_message` kann mit `from` nur auf Nachrichten eines bestimmten Absenders warten.
 
 ## 1.19.0
 

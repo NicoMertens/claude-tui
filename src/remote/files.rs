@@ -265,6 +265,25 @@ pub fn plan(source: &[DirEntry], target: &[DirEntry], delete: bool, exclude: &[S
     plan
 }
 
+/// Übersicht eines Ordners für `dir_list`: Anzahl und Gesamtgröße, dann je Datei Größe und Pfad,
+/// höchstens `max` Zeilen.
+pub fn listing(entries: &[DirEntry], max: usize) -> String {
+    let mut sorted: Vec<&DirEntry> = entries.iter().collect();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    let total: u64 = entries.iter().map(|e| e.size).sum();
+    let mut out = format!("{} files, {}", entries.len(), human(total));
+    for entry in sorted.iter().take(max) {
+        out.push_str(&format!("\n{:>10}  {}", human(entry.size), entry.path));
+    }
+    if sorted.len() > max {
+        out.push_str(&format!(
+            "\n… {} more (narrow it with path or exclude)",
+            sorted.len() - max
+        ));
+    }
+    out
+}
+
 /// Größe für Menschen: `512 B`, `3.4 MB`.
 pub fn human(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
@@ -423,6 +442,22 @@ mod tests {
             size,
             mtime,
         }
+    }
+
+    #[test]
+    fn listing_sums_up_and_cuts_off_sorted() {
+        let entries = [
+            entry("b.txt", 2048, 0),
+            entry("a.txt", 10, 0),
+            entry("c", 0, 0),
+        ];
+        let text = listing(&entries, 2);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], format!("3 files, {}", human(2058)));
+        assert!(lines[1].ends_with("  a.txt"));
+        assert!(lines[2].ends_with("  b.txt"));
+        assert!(lines[3].starts_with("… 1 more"));
+        assert_eq!(lines.len(), 4);
     }
 
     #[test]
