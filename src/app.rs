@@ -1930,8 +1930,13 @@ impl App {
             .filter(|e| e.remote.is_some())
             .map(|e| e.claude_id.clone());
         if let Some(target) = remote {
-            // Läuft auf einem Client: hier nur ansehen.
-            if keys::destination(&key).is_some() {
+            // Läuft auf einem Client: hier nur ansehen oder dort löschen.
+            if key.code == KeyCode::Delete {
+                let title = self
+                    .selected_any()
+                    .map_or_else(String::new, |e| e.title.clone());
+                self.menu = Some(Menu::confirm_delete_remote(&title, target));
+            } else if keys::destination(&key).is_some() {
                 let message = self.remote_entry_info(&target);
                 self.flash_notice(message);
             }
@@ -2152,6 +2157,7 @@ impl App {
             Action::ConfirmDelete => match purpose {
                 Some(Purpose::Delete(claude_id)) => self.delete_session(&claude_id)?,
                 Some(Purpose::DeleteMany(ids)) => self.delete_sessions(&ids)?,
+                Some(Purpose::DeleteRemote(target)) => self.delete_remote(&target),
                 _ => {}
             },
             Action::ConfirmOpen => {
@@ -2225,6 +2231,7 @@ impl App {
             Some(
                 Purpose::Delete(_)
                 | Purpose::DeleteMany(_)
+                | Purpose::DeleteRemote(_)
                 | Purpose::OpenElsewhere(..)
                 | Purpose::Reopen(_)
                 | Purpose::Pair(_),
@@ -2499,6 +2506,7 @@ impl App {
                 .map_or_else(String::new, |e| format!("Open {} in", e.title)),
             Purpose::Delete(_)
             | Purpose::DeleteMany(_)
+            | Purpose::DeleteRemote(_)
             | Purpose::OpenElsewhere(..)
             | Purpose::Reopen(_)
             | Purpose::Pair(_) => return,

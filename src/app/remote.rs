@@ -1335,6 +1335,37 @@ impl App {
         }
     }
 
+    /// Server: Session auf einem Client dort löschen lassen (`Entf` in der Sessionliste). Der Client
+    /// löscht nur, was dieser Rechner gestartet hat.
+    pub(super) fn delete_remote(&mut self, target: &str) {
+        let resolved = self.resolve_target(target).and_then(|(peer, id)| {
+            let started_here = self
+                .remote
+                .nodes
+                .get(&peer)
+                .is_some_and(|n| n.sessions.iter().any(|s| s.id == id && s.origin.is_some()));
+            if started_here {
+                Ok((peer, id))
+            } else {
+                Err("only sessions started from this machine can be deleted there".to_string())
+            }
+        });
+        match resolved {
+            Ok((peer, id)) => {
+                self.send_reliable(
+                    &peer,
+                    Body::Stop {
+                        session: id,
+                        delete: true,
+                    },
+                );
+                let note = self.sent_note(&peer);
+                self.flash_notice(format!("delete {target}: {note}"));
+            }
+            Err(e) => self.flash_notice(e),
+        }
+    }
+
     /// Client: Session im Auftrag des Servers endgültig löschen — Prozess, Protokoll, Einträge in
     /// claude-tui sowie Auftraggeber und Postfach.
     fn delete_remote_started(&mut self, key: &str, running: Option<SessionId>) {

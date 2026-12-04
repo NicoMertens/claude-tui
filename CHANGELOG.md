@@ -8,7 +8,7 @@ jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als
 
 - In der Überschrift eines Clients ist „online“ grün, solange er verbunden ist.
 - Kommt eine Remote-Session nicht bis zu ihrem Auftrag – sie wartet vorher auf eine Entscheidung, etwa ob dem Ordner vertraut wird, oder endet –, erfährt das die auftraggebende Session samt den letzten Bildschirmzeilen.
-- `session_stop` kann eine Remote-Session mit `delete` auf dem Client auch löschen, statt sie dort nur zu beenden – so bleiben dort keine Protokolle liegen.
+- `session_stop` kann eine Remote-Session mit `delete` auf dem Client auch löschen, statt sie dort nur zu beenden – so bleiben dort keine Protokolle liegen. In der Sessionliste des Servers geht das mit `Entf` auf der Remote-Session.
 
 ## 1.19.0
 

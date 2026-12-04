@@ -564,7 +564,9 @@ Auf dem Server steht unter den Verzeichnissen jeder gekoppelte Client als eigene
 (`⇄ <Rechner> · online` in Grün bzw. `· offline`) mit Titel und Zustand seiner Sessions; er lässt sich ein-
 und ausklappen wie die anderen. Diese Sessions laufen auf dem Client: `Enter` zeigt nur, wo und in
 welchem Verzeichnis, dazu die Adresse `<Rechner>/@name`, unter der Sessions sie mit den
-Werkzeugen erreichen (`@name` wie in der Fensterleiste auf dem Client); Öffnen, Markieren oder Umbenennen gibt es hier nicht. Den Titel einer neuen Remote-Session bestimmt die auftraggebende
+Werkzeugen erreichen (`@name` wie in der Fensterleiste auf dem Client). `Entf` löscht nach einer
+Rückfrage eine vom Server gestartete Session auf dem Client endgültig (wie `session_stop` mit
+`delete`); Öffnen, Markieren oder Umbenennen gibt es hier nicht. Den Titel einer neuen Remote-Session bestimmt die auftraggebende
 Session (`title` bei `session_start`, angelehnt an ihren eigenen); claude-tui setzt ihn auf dem
 Client als eigenen Titel wie `Ctrl+A r`.
 

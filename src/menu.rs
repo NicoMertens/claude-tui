@@ -271,6 +271,8 @@ pub enum Purpose {
     Delete(String),
     /// Mehrere Claude-Sessions (markiert oder nach Alter), deren Löschen bestätigt werden soll.
     DeleteMany(Vec<String>),
+    /// Session auf einem Client (`<Rechner>/<ID>`), die dort gelöscht werden soll.
+    DeleteRemote(String),
     /// Claude-Session, die außerhalb von claude-tui läuft und trotzdem geöffnet werden soll; mit
     /// Ziel (`None` = danach Fensterauswahl).
     OpenElsewhere(String, Option<Spot>),
@@ -529,6 +531,14 @@ impl Menu {
             ],
             selected: 0,
             purpose: Some(Purpose::Delete(claude_id)),
+        }
+    }
+
+    /// Sicherheitsabfrage, bevor eine Session auf einem Client gelöscht wird; Enter bestätigt.
+    pub fn confirm_delete_remote(title: &str, target: String) -> Self {
+        Self {
+            purpose: Some(Purpose::DeleteRemote(target)),
+            ..Self::confirm_delete(title, String::new())
         }
     }
 
@@ -1288,6 +1298,17 @@ mod tests {
         );
         assert_eq!(
             menu.on_key(&key(KeyCode::Char('y'))),
+            Outcome::Run(Action::ConfirmDelete)
+        );
+    }
+
+    #[test]
+    fn remote_delete_names_its_target() {
+        let mut menu = Menu::confirm_delete_remote("Build", "vm/abc".into());
+        assert_eq!(menu.title, "Delete Build?");
+        assert_eq!(menu.purpose, Some(Purpose::DeleteRemote("vm/abc".into())));
+        assert_eq!(
+            menu.on_key(&key(KeyCode::Enter)),
             Outcome::Run(Action::ConfirmDelete)
         );
     }
