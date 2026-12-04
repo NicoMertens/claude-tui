@@ -113,7 +113,7 @@ fn frame_color(focused: bool) -> Color {
 
 /// Hinterlegt die oberste Zeile von `area` als Kopfzeile, nachdem ihr Titel gezeichnet ist.
 /// Sessionliste und Fensterplätze haben statt eines Rahmens nur diese Zeile. Mit Fokus ist sie wie
-/// eine ausgewählte Zeile ganz blau mit dunkler Schrift (ohne Farben invertiert), sonst grau; dort
+/// eine ausgewählte Zeile ganz blau mit dunkler Schrift (ohne Farben invertiert), sonst dunkelblau; dort
 /// behält die Kennung ihr eigenes Feld (siehe [`header_label_style`]).
 fn draw_header(f: &mut Frame, area: Rect, focused: bool) {
     let row = Rect {
@@ -126,20 +126,20 @@ fn draw_header(f: &mut Frame, area: Rect, focused: bool) {
         let cell = &mut buf[(x, row.y)];
         if focused {
             cell.set_fg(theme::ON_ACCENT).set_bg(theme::FOCUS);
-        } else if cell.bg != theme::SEPARATOR {
+        } else if cell.bg != theme::HEADER_LABEL_BG {
             cell.set_bg(theme::HEADER_BG);
         }
     }
 }
 
-/// Kennung vorn in der Kopfzeile: mit Fokus als blaues Feld, sonst als graues — daran ist der
+/// Kennung vorn in der Kopfzeile: mit Fokus als blaues Feld, sonst als gedämpft blaues — daran ist der
 /// Fokus auch über mehrere Fenster hinweg auf einen Blick zu erkennen.
 fn header_label_style(focused: bool) -> Style {
     let style = Style::default().add_modifier(Modifier::BOLD);
     if focused {
         style.fg(theme::ON_ACCENT).bg(theme::FOCUS)
     } else {
-        style.fg(theme::TEXT).bg(theme::SEPARATOR)
+        style.fg(theme::TEXT).bg(theme::HEADER_LABEL_BG)
     }
 }
 

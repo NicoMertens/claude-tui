@@ -14,10 +14,12 @@ pub const UNFOCUS: Color = Color::Rgb(0x6B, 0x68, 0x64);
 /// Hintergrund der Sessionliste: etwas heller als das Terminal, so hebt sie sich ohne Trennlinie
 /// von den Fenstern ab.
 pub const SIDEBAR_BG: Color = Color::Rgb(0x18, 0x17, 0x16);
-/// Kopfzeile der Bereiche ohne Fokus (die mit Fokus ist hinterlegt wie eine Auswahl).
-pub const HEADER_BG: Color = Color::Rgb(0x2A, 0x28, 0x26);
-/// Trennlinie zwischen nebeneinanderliegenden Fenstern (ohne Farben auch neben der Sessionliste)
-/// und Feld der Kennung in Kopfzeilen ohne Fokus.
+/// Kopfzeile der Bereiche ohne Fokus (die mit Fokus ist hinterlegt wie eine Auswahl): dunkles,
+/// entsättigtes Blau statt Grau, damit sie sich von Claudes grau hinterlegter Prompt-Zeile abhebt.
+pub const HEADER_BG: Color = Color::Rgb(0x1C, 0x28, 0x30);
+/// Feld der Kennung `[n]` in Kopfzeilen ohne Fokus: gedämpftes Fokus-Blau.
+pub const HEADER_LABEL_BG: Color = Color::Rgb(0x24, 0x4E, 0x66);
+/// Trennlinie zwischen nebeneinanderliegenden Fenstern (ohne Farben auch neben der Sessionliste).
 pub const SEPARATOR: Color = Color::Rgb(0x3D, 0x3A, 0x37);
 /// Hintergrund der TUI: der Standardhintergrund des Terminals, denselben nutzt Claude Code. So
 /// gehen Rand und Sessionfenster ohne Farbsprung ineinander über.

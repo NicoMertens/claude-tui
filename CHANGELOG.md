@@ -6,6 +6,8 @@ jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als
 
 ## 1.18.0
 
+- Kopfzeilen ohne Fokus sind dunkelblau statt grau, die Kennung `[n]` auf gedämpft blauem Feld: so sind sie nicht mehr mit Claudes grau hinterlegter Prompt-Zeile zu verwechseln.
+
 ## 1.17.0
 
 - `Ctrl+A r` gibt der Session einen eigenen Titel in claude-tui: ein Eingabefeld zeigt den bisherigen. Claude Code und der `@name` für andere Sessions bleiben unverändert; leer heißt wieder Claudes Titel.
