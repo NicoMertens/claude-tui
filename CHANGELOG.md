@@ -4,6 +4,8 @@ Je Version die wichtigsten Neuerungen für Nutzer, ein Punkt je Zeile (GitHub br
 jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als Beschreibung
 übernommen (siehe [docs/release.md](docs/release.md)).
 
+## 1.21.0
+
 ## 1.20.0
 
 - In der Überschrift eines Clients ist „online“ grün, solange er verbunden ist.
