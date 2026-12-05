@@ -263,6 +263,18 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
         let text = format!("v{} available · {} u", update.version, keys::PREFIX_HINT);
         right.push(status_line("↑ ", theme::MENU, &text, width));
     }
+    if let Some(text) = app.transfer_text() {
+        // Der Text beginnt mit dem Pfeil (senden ↑, empfangen ↓); der bekommt die Farbe.
+        let mut chars = text.chars();
+        let arrow = chars.next().unwrap_or(' ');
+        let rest = chars.as_str().trim_start();
+        right.push(status_line(
+            &format!("{arrow} "),
+            theme::ACCENT,
+            rest,
+            width,
+        ));
+    }
     right.extend(remote_lines(app, width));
     let right = joined(right);
     // Die rechte Seite höchstens halb so breit, den Rest bekommen die Hinweise.

@@ -8,13 +8,15 @@
 //! - `wire`: Noise-Handshake, Rahmung und Verschlüsselung über einem `TcpStream`.
 //! - `proto`: Nachrichten zwischen den Rechnern.
 //! - `link`: Netzwerk-Threads von Server und Client, zuverlässige Zustellung mit Quittung.
-//! - `files`: Pfadprüfung, Base64 und Teilstücke für die Dateiübertragung.
+//! - `files`: Pfadprüfung, Ordnerlisten und Abgleich für die Dateiübertragung.
+//! - `progress`: Fortschritt laufender Übertragungen.
 //! - `api`: Anfragen des MCP-Servers (`claude-tui mcp`) an die laufende App.
 
 pub mod api;
 pub mod config;
 pub mod files;
 pub mod link;
+pub mod progress;
 pub mod proto;
 pub mod wire;
 

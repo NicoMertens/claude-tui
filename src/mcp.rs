@@ -179,14 +179,19 @@ fn call_tool(params: &Value, out: &Out, cancelled: &AtomicBool) -> (Value, Optio
         .get("_meta")
         .and_then(|m| m.get("progressToken"))
         .cloned();
-    let progress = |done: u64| {
+    // `message`: Stand einer Übertragung, wie claude-tui ihn bei `poll` mitliefert.
+    let progress = |done: u64, message: Option<&str>| {
         if let Some(token) = &token {
+            let mut params = json!({ "progressToken": token, "progress": done });
+            if let Some(message) = message {
+                params["message"] = json!(message);
+            }
             let _ = send(
                 out,
                 &json!({
                     "jsonrpc": "2.0",
                     "method": "notifications/progress",
-                    "params": { "progressToken": token, "progress": done },
+                    "params": params,
                 }),
             );
         }
@@ -202,7 +207,8 @@ fn call_tool(params: &Value, out: &Out, cancelled: &AtomicBool) -> (Value, Optio
                 break;
             }
             thread::sleep(POLL_INTERVAL);
-            progress(started.elapsed().as_secs());
+            let message = answer.get("progress").and_then(Value::as_str);
+            progress(started.elapsed().as_secs(), message);
             answer = call_retrying("poll", &json!({ "id": id }));
         }
         answer
@@ -211,7 +217,11 @@ fn call_tool(params: &Value, out: &Out, cancelled: &AtomicBool) -> (Value, Optio
     (result_of(&answer), delivery)
 }
 
-fn wait_message(args: &Value, cancelled: &AtomicBool, progress: impl Fn(u64)) -> Value {
+fn wait_message(
+    args: &Value,
+    cancelled: &AtomicBool,
+    progress: impl Fn(u64, Option<&str>),
+) -> Value {
     let total = args
         .get("timeout_seconds")
         .and_then(Value::as_u64)
@@ -231,7 +241,7 @@ fn wait_message(args: &Value, cancelled: &AtomicBool, progress: impl Fn(u64)) ->
         if answer.get("empty").is_none() {
             return answer;
         }
-        progress(started.elapsed().as_secs());
+        progress(started.elapsed().as_secs(), None);
     }
 }
 

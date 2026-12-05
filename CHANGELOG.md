@@ -17,6 +17,7 @@ jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als
 - `nodes` zeigt je Client Version, Betriebssystem, erlaubte Verzeichnisse und die Höchstzahl der Sessions.
 - `dir_list` listet einen Ordner auf der anderen Seite mit Dateigrößen, ohne etwas zu übertragen.
 - `wait_message` kann mit `from` nur auf Nachrichten eines bestimmten Absenders warten.
+- Fortschritt bei Datei- und Ordnerübertragungen: Die Statusleiste zeigt auf beiden Rechnern Dateien, Bytes, Tempo und Restzeit; Claude Code bekommt denselben Stand als Fortschrittsmeldung.
 
 ## 1.19.0
 

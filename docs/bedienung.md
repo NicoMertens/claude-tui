@@ -557,7 +557,10 @@ und an die Schlüssel beider Rechner gebunden; ändert sich der Schlüssel des S
 sich der Client nicht mehr, bis die Kopplung entfernt ist. Bricht die Verbindung ab, verbindet
 der Client sich selbst neu; Nachrichten gehen dabei nicht verloren.
 
-In der Statusleiste steht der Zustand (`⇄ server on port 7420`, `⇄ connected to …`). In der Liste trägt eine Session mit
+In der Statusleiste steht der Zustand (`⇄ server on port 7420`, `⇄ connected to …`), während einer
+Übertragung auf beiden Rechnern auch ihr Fortschritt, z. B. `↑ vm 340/1200 files · 1.2 GB/3.4 GB ·
+45.0 MB/s · 0:52 left` (`↑` senden, `↓` empfangen; `(+1)`, wenn mehrere laufen). Denselben Text
+bekommt Claude Code während des Aufrufs als Fortschrittsmeldung. In der Liste trägt eine Session mit
 ungelesenen Nachrichten ` ✉`, auf dem Client eine vom Server gestartete ` ⇆`.
 
 Auf dem Server steht unter den Verzeichnissen jeder gekoppelte Client als eigener Abschnitt

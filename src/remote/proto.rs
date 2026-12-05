@@ -145,6 +145,13 @@ pub enum Body {
         entries: Vec<DirEntry>,
         last: bool,
     },
+    /// Quelle an Ziel nach dem Vergleich: so viele Dateien und Bytes kommen (für den Fortschritt).
+    DirPlan {
+        req: u64,
+        reply: bool,
+        files: u64,
+        bytes: u64,
+    },
     /// Quelle an Ziel: diese Dateien gibt es in der Quelle nicht (mehr) — löschen.
     DirRemove {
         req: u64,

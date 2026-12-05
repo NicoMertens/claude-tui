@@ -37,6 +37,7 @@ use crate::{
         config::{self, Identity, Peers},
         files::{self, DirTarget, Incoming},
         link::{ClientState, Event, Link},
+        progress::Meter,
         proto::{Body, ClientInfo, DirEntry, RemoteSession, StartOptions},
         Mode, Settings,
     },
@@ -64,6 +65,8 @@ const HANDED_MAX: Duration = Duration::from_secs(30);
 /// Clients (Server).
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+/// So oft zeichnet die Statusleiste den Fortschritt laufender Übertragungen neu.
+const METER_REDRAW: Duration = Duration::from_millis(500);
 
 /// So viele Dateien nennt `dir_list` höchstens einzeln.
 const LIST_MAX: usize = 500;
@@ -201,6 +204,10 @@ pub struct RemoteState {
     dir_sources: HashMap<DirKey, DirSource>,
     /// Ordnerabgleiche, deren Ziel dieser Rechner ist.
     dir_targets: HashMap<DirKey, DirTarget>,
+    /// Fortschritt laufender Übertragungen, Schlüssel wie bei Ordnerabgleichen.
+    meters: HashMap<DirKey, Arc<Meter>>,
+    /// Letztes Neuzeichnen wegen laufender Übertragungen.
+    meters_drawn: Option<Instant>,
     /// Sessions, denen nach dem eingefügten Text noch das Enter fehlt.
     enter_due: Vec<(SessionId, Instant)>,
     last_sessions: Option<(Vec<RemoteSession>, Instant)>,
@@ -240,6 +247,8 @@ impl RemoteState {
             get_transfers: HashMap::new(),
             dir_sources: HashMap::new(),
             dir_targets: HashMap::new(),
+            meters: HashMap::new(),
+            meters_drawn: None,
             enter_due: Vec::new(),
             stuck_reported: HashMap::new(),
             seen: saved.seen,
@@ -696,6 +705,7 @@ impl App {
             .pending
             .retain(|_, (_, since)| since.elapsed() < PENDING_MAX);
         changed |= self.requeue_unconfirmed();
+        changed |= self.tick_meters();
         changed |= self.deliver_inbox();
         self.report_sessions();
         self.cleanup_remote();
@@ -1130,12 +1140,27 @@ impl App {
                     target.remove(&paths);
                 }
             }
+            Body::DirPlan {
+                req,
+                reply,
+                files,
+                bytes,
+            } => {
+                if self
+                    .remote
+                    .dir_targets
+                    .contains_key(&(peer.clone(), req, reply))
+                {
+                    self.meter(&peer, req, reply, false).plan(files, bytes);
+                }
+            }
             Body::DirEnd {
                 req,
                 reply,
                 error,
                 summary,
             } => {
+                self.finish_meter(&peer, req, reply);
                 let Some(target) = self.remote.dir_targets.remove(&(peer.clone(), req, reply))
                 else {
                     return;
@@ -1169,12 +1194,18 @@ impl App {
                     return;
                 };
                 match Incoming::create(transfer.target.clone(), transfer.overwrite, size, None) {
-                    Ok(file) => transfer.file = Some(file),
+                    Ok(file) => {
+                        transfer.file = Some(file);
+                        self.meter(&peer, req, reply, false).plan(1, size);
+                    }
                     Err(e) => self.transfer_failed(&peer, req, reply, format!("{e:#}")),
                 }
             }
             Body::FileChunk { req, reply, data } => {
                 let key = (peer, req, reply);
+                if let Some(meter) = self.remote.meters.get(&key) {
+                    meter.add_bytes(data.len() as u64);
+                }
                 if let Some(target) = self.remote.dir_targets.get_mut(&key) {
                     target.write(&data);
                     return;
@@ -1199,11 +1230,15 @@ impl App {
                 error,
             } => {
                 let key = (peer, req, reply);
+                if let Some(meter) = self.remote.meters.get(&key) {
+                    meter.file_done();
+                }
                 if let Some(target) = self.remote.dir_targets.get_mut(&key) {
                     target.close(&sha256, error);
                     return;
                 }
                 let (peer, req, reply) = key;
+                self.finish_meter(&peer, req, reply);
                 let transfer = if reply {
                     self.remote.get_transfers.remove(&req)
                 } else {
@@ -1240,6 +1275,7 @@ impl App {
     }
 
     fn transfer_failed(&mut self, peer: &str, req: u64, reply: bool, error: String) {
+        self.finish_meter(peer, req, reply);
         if reply {
             self.remote.get_transfers.remove(&req);
             self.finish_op(req, api::error(&error));
@@ -1260,6 +1296,7 @@ impl App {
     /// Verbindung weg: halbe Dateien verwerfen, offene Datei-Aufträge an diese Gegenstelle
     /// scheitern lassen. Ein Start bleibt offen — seine Nachrichten werden nachgeliefert.
     fn fail_transfers(&mut self, peer: &str) {
+        self.remote.meters.retain(|(p, _, _), _| p != peer);
         self.remote.put_targets.retain(|(p, _), _| p != peer);
         self.remote.dir_sources.retain(|(p, _, _), _| p != peer);
         self.remote.dir_targets.retain(|(p, _, _), _| p != peer);
@@ -1300,13 +1337,16 @@ impl App {
     }
 
     /// Liest `source` in einem eigenen Thread und schickt es als `FileOpen` … `FileClose`.
-    fn stream_file(&self, peer: String, req: u64, reply: bool, source: PathBuf) {
+    fn stream_file(&mut self, peer: String, req: u64, reply: bool, source: PathBuf) {
         let Some(link) = self.remote.link.clone() else {
             return;
         };
         let done = self.remote.finished.0.clone();
+        let meter = self.meter(&peer, req, !reply, true);
         std::thread::spawn(move || {
-            let error = match send_one(&link, &peer, req, reply, &source, None) {
+            let result = send_one(&link, &peer, req, reply, &source, None, &meter);
+            meter.finish();
+            let error = match result {
                 Ok(_) => return,
                 Err(SendError::Lost) => "connection lost during the transfer".to_string(),
                 Err(SendError::File(error)) => error,
@@ -1330,12 +1370,15 @@ impl App {
 
     /// Quelle eines Ordnerabgleichs: vergleicht in einem eigenen Thread mit der Liste des Ziels und
     /// schickt, was fehlt oder sich unterscheidet, dann die Löschliste und `DirEnd`.
-    fn sync_dir(&self, peer: String, req: u64, reply: bool, source: DirSource) {
+    fn sync_dir(&mut self, peer: String, req: u64, reply: bool, source: DirSource) {
         let Some(link) = self.remote.link.clone() else {
             return;
         };
+        let meter = self.meter(&peer, req, !reply, true);
         std::thread::spawn(move || {
-            let (error, summary) = match send_dir(&link, &peer, req, reply, &source) {
+            let result = send_dir(&link, &peer, req, reply, &source, &meter);
+            meter.finish();
+            let (error, summary) = match result {
                 Ok(summary) => (None, summary),
                 Err(SendError::File(error)) => (Some(error), String::new()),
                 // Die Verbindung ist weg: Beide Seiten räumen beim Trennen auf.
@@ -1351,8 +1394,69 @@ impl App {
         });
     }
 
+    /// Zähler einer Übertragung (`own`: Auftrag dieses Rechners), angelegt beim ersten Bedarf.
+    fn meter(&mut self, peer: &str, req: u64, own: bool, sending: bool) -> Arc<Meter> {
+        let name = self.peer_label(peer);
+        self.remote
+            .meters
+            .entry((peer.to_string(), req, own))
+            .or_insert_with(|| Arc::new(Meter::new(sending, name)))
+            .clone()
+    }
+
+    fn finish_meter(&mut self, peer: &str, req: u64, own: bool) {
+        if let Some(meter) = self.remote.meters.get(&(peer.to_string(), req, own)) {
+            meter.finish();
+        }
+    }
+
+    /// Name einer Gegenstelle für Anzeigen.
+    fn peer_label(&self, peer: &str) -> String {
+        if let Some(node) = self.remote.nodes.get(peer) {
+            return node.name.clone();
+        }
+        match &self.remote.client_state {
+            Some(ClientState::Connected { server }) => server.clone(),
+            _ => "?".to_string(),
+        }
+    }
+
+    /// Fertige Zähler entfernen; solange etwas läuft, zweimal je Sekunde neu zeichnen.
+    fn tick_meters(&mut self) -> bool {
+        let before = self.remote.meters.len();
+        self.remote.meters.retain(|_, m| !m.is_done());
+        if self.remote.meters.len() != before {
+            return true;
+        }
+        if self.remote.meters.is_empty() {
+            return false;
+        }
+        let due = self
+            .remote
+            .meters_drawn
+            .is_none_or(|t| t.elapsed() >= METER_REDRAW);
+        if due {
+            self.remote.meters_drawn = Some(Instant::now());
+        }
+        due
+    }
+
+    /// Fortschritt für die Statusleiste: die zuletzt begonnene Übertragung, `+N` für weitere.
+    pub fn transfer_text(&self) -> Option<String> {
+        let latest = self.remote.meters.values().max_by_key(|m| m.started())?;
+        let more = self.remote.meters.len() - 1;
+        let mut text = latest.text();
+        if more > 0 {
+            text.push_str(&format!(" (+{more})"));
+        }
+        Some(text)
+    }
+
     /// Ergebnis eines eigenen Auftrags: zum Abholen per `poll` bereitlegen.
     fn finish_op(&mut self, req: u64, result: Value) {
+        self.remote
+            .meters
+            .retain(|(_, r, own), _| !(*own && *r == req));
         if self.remote.pending.remove(&req).is_some() {
             self.remote.results.insert(req, result);
         }
@@ -1912,8 +2016,13 @@ impl App {
                 if let Some(result) = self.remote.results.remove(&id) {
                     return Ok(result);
                 }
-                if self.remote.pending.contains_key(&id) {
-                    return Ok(api::pending(id));
+                if let Some((op, _)) = self.remote.pending.get(&id) {
+                    let mut answer = api::pending(id);
+                    if let Some(meter) = self.remote.meters.get(&(op.peer().to_string(), id, true))
+                    {
+                        answer["progress"] = json!(meter.text());
+                    }
+                    return Ok(answer);
                 }
                 Err("unknown or expired operation".to_string())
             }
@@ -2589,6 +2698,7 @@ fn send_one(
     reply: bool,
     source: &Path,
     path: Option<String>,
+    meter: &Meter,
 ) -> Result<Option<u64>, SendError> {
     let unreadable = |e: std::io::Error| SendError::File(format!("cannot read: {e}"));
     let mut file = fs::File::open(source).map_err(unreadable)?;
@@ -2602,6 +2712,9 @@ fn send_one(
         )));
     }
     let mtime = path.as_ref().map(|_| files::mtime_ms(&meta));
+    if path.is_none() {
+        meter.plan(1, size);
+    }
     send(
         link,
         peer,
@@ -2633,6 +2746,7 @@ fn send_one(
         hasher.update(&buf[..n]);
         let data = buf[..n].to_vec();
         send(link, peer, Body::FileChunk { req, reply, data })?;
+        meter.add_bytes(n as u64);
     }
     let sha256 = config::hex(&hasher.finalize());
     let body = Body::FileClose {
@@ -2642,6 +2756,7 @@ fn send_one(
         error: None,
     };
     send(link, peer, body)?;
+    meter.file_done();
     Ok(Some(size))
 }
 
@@ -2684,15 +2799,37 @@ fn send_dir(
     req: u64,
     reply: bool,
     source: &DirSource,
+    meter: &Meter,
 ) -> Result<String, SendError> {
     let entries = files::scan(&source.root, &source.exclude)
         .map_err(|e| SendError::File(format!("{e:#}")))?;
     let plan = files::plan(&entries, &source.entries, source.delete, &source.exclude);
+    let files = plan.send.len() as u64;
+    let bytes = plan.send.iter().map(|e| e.size).sum();
+    meter.plan(files, bytes);
+    send(
+        link,
+        peer,
+        Body::DirPlan {
+            req,
+            reply,
+            files,
+            bytes,
+        },
+    )?;
     let mut bytes = 0;
     let mut unreadable = Vec::new();
     for entry in &plan.send {
         let file = source.root.join(&entry.path);
-        match send_one(link, peer, req, reply, &file, Some(entry.path.clone())) {
+        match send_one(
+            link,
+            peer,
+            req,
+            reply,
+            &file,
+            Some(entry.path.clone()),
+            meter,
+        ) {
             Ok(sent) => bytes += sent.unwrap_or_default(),
             Err(SendError::File(error)) => unreadable.push(format!("{}: {error}", entry.path)),
             Err(SendError::Lost) => return Err(SendError::Lost),
@@ -2782,7 +2919,8 @@ mod tests {
         }
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                let summary = send_dir(server, &client_peer, req, false, &source)
+                let meter = Meter::new(true, "client".into());
+                let summary = send_dir(server, &client_peer, req, false, &source, &meter)
                     .unwrap_or_else(|_| panic!("Quelle"));
                 let body = Body::DirEnd {
                     req,
@@ -2800,6 +2938,7 @@ mod tests {
                     Body::FileChunk { data, .. } => target.write(&data),
                     Body::FileClose { sha256, error, .. } => target.close(&sha256, error),
                     Body::DirRemove { paths, .. } => target.remove(&paths),
+                    Body::DirPlan { .. } => {}
                     Body::DirEnd { error, summary, .. } => {
                         return target.finish(error, &summary).expect("Ergebnis");
                     }

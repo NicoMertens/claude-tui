@@ -59,6 +59,7 @@ ratatui 0.29 (exakt 0.2.0) ausschließt — daher ratatui 0.30.
 | `remote/proto.rs` | Nachrichten zwischen Server und Client (JSON): Hello, Kopplung, `Reliable` mit Quittung, `Data` ohne; Inhalte Start (mit Modell und Berechtigungsmodus), Nachricht, Stop, Sessionliste mit Angaben zum Client, Dateien, Ordnerliste, Ordnerabgleich; Dateistücke binär |
 | `remote/link.rs` | Verbindungen: Server nimmt an und fragt bei Unbekannten nach der Kopplung, Client verbindet sich mit wachsendem Abstand neu; Ping alle 20 s; Warteschlange `remote-outbox.json` für quittierte Nachrichten, Doppeltes wird verworfen |
 | `remote/files.rs` | Dateien in Teilstücken von 256 KiB: Pfade der Gegenseite auf den Arbeitsordner beschränken, in eine Teil-Datei schreiben und erst nach Prüfung von Größe und SHA-256 umbenennen; Ordnerabgleich (Liste, Ausschlüsse, Vergleich, Ziel mit Ergebnis) |
+| `remote/progress.rs` | Fortschritt einer Übertragung: Zähler für Dateien und Bytes, Text mit Tempo und Restzeit für Statusleiste und `poll` |
 | `remote/api.rs` | Brücke vom HTTP-Thread zur App: Aufruf in einen Kanal, Antwort abwarten (höchstens 60 s) |
 | `app/remote.rs` | Remote-Zustand der App: Werkzeuge je Rolle ausführen, Sessions auf dem Client starten, Nachrichten in `remote-state.json` puffern und in die fertige Session eintippen, Sessionliste an den Server melden, Kopplungsabfrage |
 | `remotepick.rs` | Dialog `Ctrl+A l` in Ansichten: Rolle wählen, Details (Port bzw. Server und Port), bei laufender Verbindung Status mit Beenden, Neu-Einrichten und Entfernen gekoppelter Rechner |
@@ -301,7 +302,8 @@ Bedienung siehe [Bedienung](bedienung.md#andere-rechner-remote). Ablauf:
 6. **Ordnerabgleich:** Das Ziel schickt seine Dateiliste (`DirEntries`, Pfad, Größe,
    Änderungszeit, je 1000 Einträge) — bei `dir_put` die Gegenseite auf `DirPut` hin, bei `dir_get`
    der Auftraggeber gleich nach `DirGet`. Die Quelle vergleicht (`files::plan`: gleich heißt gleiche
-   Größe und Änderungszeit, Pfade ohne Groß-/Kleinschreibung), schickt jede abweichende Datei als
+   Größe und Änderungszeit, Pfade ohne Groß-/Kleinschreibung), meldet mit `DirPlan`, wie viele
+   Dateien und Bytes kommen, schickt jede abweichende Datei als
    `FileOpen` mit Pfad und Änderungszeit …, `FileClose`, dann die Löschliste (`DirRemove`, nur mit
    `delete`, ohne Ausgeschlossenes) und `DirEnd` mit ihrer Zusammenfassung. Das Ziel übernimmt die
    Änderungszeit, so gilt die Datei beim nächsten Abgleich als gleich, und ein abgebrochener
@@ -312,6 +314,13 @@ Bedienung siehe [Bedienung](bedienung.md#andere-rechner-remote). Ablauf:
    meldet er auch beendete, noch gespeicherte Sessions des Servers (`exited`). Stündlich löscht er
    davon, was `keep_days` nicht geändert wurde; der Server vergisst Clients, deren letzte
    Verbindung (`seen` in `remote-state.json`) länger als `forget_after_days` zurückliegt.
+
+**Fortschritt:** Jede laufende Übertragung hat auf beiden Seiten einen Zähler (`remote/progress.rs`,
+Schlüssel Gegenstelle, Auftragsnummer, eigener Auftrag ja/nein). Der Sende-Thread zählt Bytes und
+fertige Dateien, der Empfänger ebenso beim Eintreffen; die Gesamtzahlen kommen aus dem Vergleich
+(`DirPlan`) bzw. aus `FileOpen`. Die Statusleiste zeigt den zuletzt begonnenen, `poll` liefert den
+Text als `progress` mit, und der MCP-Server reicht ihn in `notifications/progress` als `message`
+weiter.
 
 Die Kennung im Handshake (`claude-tui remote 3`) bleibt ab jetzt gleich. Die Fassung des Protokolls
 steht in `Hello` (`proto::PROTOCOL`) neben der Version von claude-tui: Weicht sie ab, lehnt der
