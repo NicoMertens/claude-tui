@@ -104,8 +104,8 @@ enum Launch {
     /// Neue Session mit vorgegebener ID (`--session-id`), damit sie sich später fortsetzen lässt.
     /// Dazu weitere, bereits geprüfte Argumente für Claude Code.
     New(Vec<String>),
-    /// Gespeicherte Session fortsetzen (`--resume`).
-    Resume(String),
+    /// Gespeicherte Session fortsetzen (`--resume`), dazu weitere, bereits geprüfte Argumente.
+    Resume(String, Vec<String>),
     /// Laufende Hintergrund-Session (Claude-ID, Job-ID) öffnen (`claude attach`); `--resume`
     /// lehnt sie ab, solange sie läuft.
     Attach(String, String),
@@ -379,7 +379,7 @@ impl App {
                 continue;
             };
             let launch = match elsewhere.get(&claude_id) {
-                None => Launch::Resume(claude_id),
+                None => Launch::Resume(claude_id, Vec::new()),
                 Some(Some(job)) => Launch::Attach(claude_id, job.clone()),
                 Some(None) => {
                     self.notice = Some(format!(
@@ -2066,7 +2066,7 @@ impl App {
         let cwd = stored.cwd.clone();
         let launch = match self.job_of(claude_id) {
             Some(job) => Launch::Attach(claude_id.to_string(), job.to_string()),
-            None => Launch::Resume(claude_id.to_string()),
+            None => Launch::Resume(claude_id.to_string(), Vec::new()),
         };
         let id = self.spawn(&cwd, launch)?;
         self.show_at(Pane::Session(id), spot);
@@ -2811,12 +2811,13 @@ impl App {
                 args.extend(more);
                 (claude_id, args, false)
             }
-            Launch::Resume(claude_id) => {
+            Launch::Resume(claude_id, more) => {
                 anyhow::ensure!(
                     session::valid_claude_id(&claude_id),
                     "cannot resume session with invalid id {claude_id:?}"
                 );
-                let args = vec!["--resume".to_string(), claude_id.clone()];
+                let mut args = vec!["--resume".to_string(), claude_id.clone()];
+                args.extend(more);
                 (claude_id, args, false)
             }
             Launch::Attach(claude_id, job) => {

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// Fassung dieser Nachrichten. Beide Seiten nennen sie in `Hello`; weichen sie ab, endet die
 /// Verbindung mit einer Meldung, welche Seite welche Version hat.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// Erstes Byte einer binären Nachricht mit einem Dateistück.
 const CHUNK_TAG: u8 = 1;
@@ -66,6 +66,17 @@ pub enum Body {
         #[serde(default)]
         options: StartOptions,
     },
+    /// Server an Client: beendete Session fortsetzen (`--resume`), optional mit einem neuen
+    /// Auftrag; die Antwort kommt wie bei `Start` als `Started`.
+    Resume {
+        req: u64,
+        session: String,
+        prompt: String,
+        #[serde(default)]
+        options: StartOptions,
+    },
+    /// Server an Client: laufende Session unterbrechen (`Esc` wie am Client); Antwort `Stopped`.
+    Interrupt { req: u64, session: String },
     /// Client an Server: Ergebnis von `Start` — die Claude-ID der neuen Session oder ein Fehler.
     Started {
         req: u64,
@@ -319,6 +330,25 @@ mod tests {
                 body: Body::Stopped {
                     req: 3,
                     error: Some("not running".into()),
+                },
+            },
+            Frame::Reliable {
+                id: 9,
+                body: Body::Resume {
+                    req: 4,
+                    session: "x".into(),
+                    prompt: "go on".into(),
+                    options: StartOptions {
+                        permission_mode: Some("acceptEdits".into()),
+                        ..StartOptions::default()
+                    },
+                },
+            },
+            Frame::Reliable {
+                id: 10,
+                body: Body::Interrupt {
+                    req: 5,
+                    session: "x".into(),
                 },
             },
         ];

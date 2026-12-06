@@ -6,6 +6,11 @@ jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als
 
 ## 1.21.0
 
+- `session_resume` setzt eine beendete Remote-Session auf dem Client mit ihrem Verlauf fort, auf Wunsch mit neuem Auftrag.
+- `session_interrupt` unterbricht eine Remote-Session wie `Esc` am Client.
+- Endet eine Remote-Session, ohne dass der Server sie beendet hat (Absturz, am Client geschlossen), erfährt das die auftraggebende Session mit den letzten Bildschirmzeilen.
+- Neue Protokollfassung 4: Server und Client brauchen beide 1.21.0; bei einem Unterschied nennt der Client beide Versionen.
+
 ## 1.20.0
 
 - In der Überschrift eines Clients ist „online“ grün, solange er verbunden ist.

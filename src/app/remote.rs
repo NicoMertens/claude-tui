@@ -480,6 +480,26 @@ fn tools(mode: Mode, has_origin: bool) -> Value {
                 &["target"],
             ),
             tool(
+                "session_resume",
+                "Continue an ended session on a client machine (nodes lists it as exited) with its \
+                 conversation. prompt, if given, is typed in as the next task once it is ready; \
+                 model and permission_mode as for session_start.",
+                json!({
+                    "target": text,
+                    "prompt": text,
+                    "model": text,
+                    "permission_mode": { "type": "string", "enum": PERMISSION_MODES },
+                }),
+                &["target"],
+            ),
+            tool(
+                "session_interrupt",
+                "Interrupt what a session on a client machine is doing right now, like pressing \
+                 Esc there; it stays open and waits for the next message.",
+                json!({ "target": text }),
+                &["target"],
+            ),
+            tool(
                 "file_put",
                 "Copy a file from this machine (local_path, absolute or relative to this session's \
                  directory) to the target session's machine (remote_path, relative to its \
@@ -980,6 +1000,29 @@ impl App {
                     },
                 );
             }
+            Body::Resume {
+                req,
+                session,
+                prompt,
+                options,
+            } => {
+                let (session, error) = match self.resume_for(&peer, &session, prompt, options) {
+                    Ok(id) => (Some(id), None),
+                    Err(e) => (None, Some(format!("{e:#}"))),
+                };
+                self.send_reliable(
+                    &peer,
+                    Body::Started {
+                        req,
+                        session,
+                        error,
+                    },
+                );
+            }
+            Body::Interrupt { req, session } => {
+                let error = self.interrupt_for(&peer, &session).err();
+                self.send_reliable(&peer, Body::Stopped { req, error });
+            }
             Body::Started {
                 req,
                 session,
@@ -1472,35 +1515,15 @@ impl App {
         prompt: String,
         options: StartOptions,
     ) -> anyhow::Result<String> {
-        anyhow::ensure!(
-            self.remote.settings.mode == Mode::Client,
-            "this machine is not a client"
-        );
         let dir = PathBuf::from(cwd.trim());
-        anyhow::ensure!(dir.is_dir(), "no directory {cwd} on this machine");
-        anyhow::ensure!(
-            self.remote.settings.allows(&dir),
-            "this machine does not allow sessions in {cwd}"
-        );
-        let running = self
-            .sessions
-            .iter()
-            .filter(|s| self.remote.is_remote_started([s.hook_id(), &s.claude_id]))
-            .count();
-        anyhow::ensure!(
-            running < self.remote.settings.max_sessions,
-            "this machine already runs {running} sessions for the server"
-        );
+        self.may_start_in(&dir)?;
         let args = launch_args(&options).map_err(anyhow::Error::msg)?;
         let id = self.spawn(&dir, Launch::New(args))?;
         let claude_id = self
             .session(id)
             .map(|s| s.claude_id.clone())
             .unwrap_or_default();
-        let free = self.windows.occupied().iter().position(|used| !used);
-        if let Some(slot) = free.filter(|&s| s < MAX_WINDOWS) {
-            self.place(id, slot);
-        }
+        self.place_in_free_window(id);
         let server = self
             .remote
             .client_state
@@ -1548,9 +1571,11 @@ impl App {
         Ok(claude_id)
     }
 
-    /// Client: Kann eine für den Server gestartete Session ihren Auftrag nicht annehmen — sie
-    /// wartet vorher auf eine Entscheidung (etwa ob dem Ordner vertraut wird) oder endet —, erfährt
-    /// das die auftraggebende Session mit den letzten Zeilen des Bildschirms.
+    /// Client: Meldet der auftraggebenden Session mit den letzten Zeilen des Bildschirms, wenn eine
+    /// für den Server gestartete Session ihren Auftrag nicht annehmen kann — sie wartet vorher auf
+    /// eine Entscheidung (etwa ob dem Ordner vertraut wird) oder endet — und wenn sie später endet,
+    /// ohne dass der Server sie beendet hat (Absturz, am Client geschlossen). Beendet der Server sie,
+    /// verschwindet der Prozess ohne den Zustand „exited“ und es gibt keine Meldung.
     pub fn report_stuck_starts(&mut self, changes: &[(SessionId, Status, Status)]) {
         for &(id, before, after) in changes {
             if before == after || !matches!(after, Status::Waiting | Status::Exited) {
@@ -1562,8 +1587,15 @@ impl App {
             let Some(keys) = self.keys_of(id) else {
                 continue;
             };
+            let Some(origin) = self
+                .remote
+                .origin_of([keys[0].as_str(), keys[1].as_str()])
+                .cloned()
+            else {
+                continue;
+            };
             // Der Auftrag liegt bis zur Eingabe als Nachricht ohne Absender vorn im Postfach.
-            let Some(key) = keys
+            let unstarted = keys
                 .iter()
                 .find(|k| {
                     self.remote
@@ -1572,42 +1604,40 @@ impl App {
                         .and_then(VecDeque::front)
                         .is_some_and(|m| m.from.is_empty())
                 })
-                .cloned()
-            else {
-                continue;
-            };
-            let Some(origin) = self
-                .remote
-                .origin_of([keys[0].as_str(), keys[1].as_str()])
-                .cloned()
-            else {
-                continue;
-            };
+                .cloned();
             let screen = self
                 .session(id)
                 .map(|s| s.screen_tail(STUCK_SCREEN_LINES))
                 .unwrap_or_default();
             let name = self.remote.settings.display_name();
-            let text = if after == Status::Waiting {
-                if self.remote.stuck_reported.get(&id) == Some(&screen) {
-                    continue;
+            let text = match (after, unstarted) {
+                (Status::Waiting, Some(_)) => {
+                    if self.remote.stuck_reported.get(&id) == Some(&screen) {
+                        continue;
+                    }
+                    self.remote.stuck_reported.insert(id, screen.clone());
+                    format!(
+                        "The session started on {name} is waiting for a decision before it can \
+                         take the task; someone at {name} has to answer it there. It gets the task \
+                         as soon as it is ready. Its screen:\n{screen}"
+                    )
                 }
-                self.remote.stuck_reported.insert(id, screen.clone());
-                format!(
-                    "The session started on {name} is waiting for a decision before it can take \
-                     the task; someone at {name} has to answer it there. It gets the task as soon \
-                     as it is ready. Its screen:\n{screen}"
-                )
-            } else {
-                if let Some(queue) = self.remote.inbox.get_mut(&key) {
-                    queue.pop_front();
+                (Status::Waiting, None) => continue,
+                (_, Some(key)) => {
+                    if let Some(queue) = self.remote.inbox.get_mut(&key) {
+                        queue.pop_front();
+                    }
+                    self.remote.inbox.retain(|_, queue| !queue.is_empty());
+                    self.remote.save();
+                    format!(
+                        "The session started on {name} exited before it could take the task. Its \
+                         last screen:\n{screen}"
+                    )
                 }
-                self.remote.inbox.retain(|_, queue| !queue.is_empty());
-                self.remote.save();
-                format!(
-                    "The session started on {name} exited before it could take the task. Its \
-                     last screen:\n{screen}"
-                )
+                (_, None) => format!(
+                    "The session on {name} has ended (it exited or was closed there) without being \
+                     stopped from here; session_resume continues it. Its last screen:\n{screen}"
+                ),
             };
             let from = format!("{name}/{} ({})", keys[1], self.title_of(id));
             self.send_reliable(
@@ -1727,6 +1757,101 @@ impl App {
                 .collect(),
             max_sessions: settings.max_sessions,
         }
+    }
+
+    /// Client: Darf der Server hier (noch) eine Session in `dir` laufen lassen?
+    fn may_start_in(&self, dir: &Path) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.remote.settings.mode == Mode::Client,
+            "this machine is not a client"
+        );
+        let shown = dir.display();
+        anyhow::ensure!(dir.is_dir(), "no directory {shown} on this machine");
+        anyhow::ensure!(
+            self.remote.settings.allows(dir),
+            "this machine does not allow sessions in {shown}"
+        );
+        let running = self
+            .sessions
+            .iter()
+            .filter(|s| self.remote.is_remote_started([s.hook_id(), &s.claude_id]))
+            .count();
+        anyhow::ensure!(
+            running < self.remote.settings.max_sessions,
+            "this machine already runs {running} sessions for the server"
+        );
+        Ok(())
+    }
+
+    fn place_in_free_window(&mut self, id: SessionId) {
+        let free = self.windows.occupied().iter().position(|used| !used);
+        if let Some(slot) = free.filter(|&s| s < MAX_WINDOWS) {
+            self.place(id, slot);
+        }
+    }
+
+    /// Client: beendete Session des Servers fortsetzen; `prompt` (falls nicht leer) bekommt sie wie
+    /// einen Auftrag, sobald sie bereit ist.
+    fn resume_for(
+        &mut self,
+        peer: &str,
+        session: &str,
+        prompt: String,
+        options: StartOptions,
+    ) -> anyhow::Result<String> {
+        let started_by_peer = self
+            .remote
+            .origins
+            .get(session)
+            .is_some_and(|o| o.peer == peer);
+        anyhow::ensure!(started_by_peer, "{session} was not started by this server");
+        anyhow::ensure!(
+            self.session_by_key(session).is_none(),
+            "{session} is still running"
+        );
+        let stored = self
+            .store
+            .get(session)
+            .ok_or_else(|| anyhow::anyhow!("{session} is no longer saved on this machine"))?;
+        self.may_start_in(&stored.cwd)?;
+        let args = launch_args(&options).map_err(anyhow::Error::msg)?;
+        let id = self.spawn(&stored.cwd, Launch::Resume(session.to_string(), args))?;
+        self.place_in_free_window(id);
+        if !prompt.trim().is_empty() {
+            self.remote
+                .inbox
+                .entry(session.to_string())
+                .or_default()
+                .push_front(Message {
+                    from: String::new(),
+                    text: format!("[claude-tui: resumed by the origin session]\n\n{prompt}"),
+                });
+            self.remote.save();
+        }
+        self.flash_notice(format!(
+            "the server resumed a session in {}",
+            stored.cwd.display()
+        ));
+        Ok(session.to_string())
+    }
+
+    /// Client: laufende Session des Servers unterbrechen, wie `Esc` am Client.
+    fn interrupt_for(&mut self, peer: &str, session: &str) -> Result<(), String> {
+        let started_by_peer = self
+            .remote
+            .origins
+            .get(session)
+            .is_some_and(|o| o.peer == peer);
+        if !started_by_peer {
+            return Err(format!("{session} was not started by this server"));
+        }
+        let id = self
+            .session_by_key(session)
+            .ok_or_else(|| format!("{session} is not running"))?;
+        let session = self
+            .session_mut(id)
+            .ok_or_else(|| "the session is gone".to_string())?;
+        session.write(b"\x1b").map_err(|e| format!("{e:#}"))
     }
 
     /// Client: eigene Sessions an den Server melden, bei Änderungen bzw. alle
@@ -2201,6 +2326,41 @@ impl App {
                 let (peer, id) = self.resolve_target(arg(args, "target"))?;
                 let delete = args.get("delete").and_then(Value::as_bool).unwrap_or(false);
                 let req = self.send_stop(peer, id, delete, None);
+                Ok(api::pending(req))
+            }
+            "session_resume" => {
+                let (peer, id) = self.resolve_target(arg(args, "target"))?;
+                if !self.is_online(&peer) {
+                    return Err("the machine is offline".to_string());
+                }
+                let given =
+                    |name| Some(arg(args, name).trim().to_string()).filter(|t| !t.is_empty());
+                let options = StartOptions {
+                    title: None,
+                    model: given("model"),
+                    permission_mode: given("permission_mode"),
+                };
+                launch_args(&options)?;
+                let req = self.remote.next_req();
+                let body = Body::Resume {
+                    req,
+                    session: id,
+                    prompt: arg(args, "prompt").to_string(),
+                    options,
+                };
+                self.send_reliable(&peer, body);
+                self.remote
+                    .pending
+                    .insert(req, (Op::Start { peer }, Instant::now()));
+                Ok(api::pending(req))
+            }
+            "session_interrupt" => {
+                let (peer, id) = self.resolve_target(arg(args, "target"))?;
+                let req = self.remote.next_req();
+                self.send_reliable(&peer, Body::Interrupt { req, session: id });
+                self.remote
+                    .pending
+                    .insert(req, (Op::Stop { peer, notice: None }, Instant::now()));
                 Ok(api::pending(req))
             }
             "file_put" | "file_get" => {

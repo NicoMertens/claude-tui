@@ -283,7 +283,11 @@ Bedienung siehe [Bedienung](bedienung.md#andere-rechner-remote). Ablauf:
    Bis dahin liegt er als Nachricht ohne Absender vorn im Postfach. Wechselt die Session in der
    Zeit nach „waiting“ (je Bildschirmstand einmal) oder endet sie, schickt der Client der
    auftraggebenden Session ein `Deliver` mit den letzten 15 Bildschirmzeilen
-   (`report_stuck_starts`); beim Ende verwirft er den Auftrag.
+   (`report_stuck_starts`); beim Ende verwirft er den Auftrag. Endet sie nach dem Auftrag mit dem
+   Zustand „exited“, meldet er das genauso; ein `Stop` des Servers entfernt den Prozess ohne diesen
+   Zustand und bleibt still. `Resume` setzt eine beendete Session mit `--resume` fort (Antwort
+   `Started`), `Interrupt` schickt ihr `Esc` (Antwort `Stopped`) — beides nur für Sessions dieses
+   Servers.
 4. **Nachrichten:** `Deliver` geht als `Reliable` (quittiert, bei Abbruch erneut gesendet). Beim
    Empfänger landet sie im Postfach der Session; eingetippt wird sie, wenn der Hook die Session als
    fertig meldet und seit 3 s keine Taste kam (Text einfügen, `Enter` 400 ms später). Über

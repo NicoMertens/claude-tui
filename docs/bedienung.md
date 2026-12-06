@@ -583,6 +583,8 @@ Client als eigenen Titel wie `Ctrl+A r`.
 | `send` | Nachricht an eine Session auf einem Client (`<Rechner>/@name` oder `<Rechner>/<Session-ID>`) |
 | `inbox` / `wait_message` | eingegangene Nachrichten abholen bzw. auf eine warten; `wait_message` mit `from` nur auf Nachrichten, deren Absender den Text enthält (Rechner, Session-ID oder Titel) |
 | `session_status` / `session_stop` | Zustand einer Remote-Session abfragen bzw. sie beenden; mit `delete` wird sie auf dem Client auch gelöscht (Protokoll samt Einträgen in claude-tui), sonst bleibt sie dort gespeichert. `session_stop` wartet auf die Antwort des Clients und meldet einen Fehler (etwa „not running“) zurück |
+| `session_resume` | beendete Remote-Session auf dem Client fortsetzen (mit ihrem Verlauf), optional mit neuem Auftrag (`prompt`) sowie `model` und `permission_mode` |
+| `session_interrupt` | laufende Remote-Session unterbrechen wie `Esc` am Client; sie bleibt offen |
 | `file_put` / `file_get` | eine Datei an die Remote-Session schicken bzw. von ihr holen |
 | `dir_put` / `dir_get` | einen Ordner dort bzw. hier auf den Stand der anderen Seite bringen |
 | `dir_list` | Dateien eines Ordners auf der anderen Seite mit Größe auflisten, ohne etwas zu übertragen (höchstens 500 einzeln) |
@@ -593,7 +595,9 @@ claude-tui von selbst als Prompt ein (`[claude-tui message from …]`), sobald d
 ist und 3 s lang nichts getippt wurde — eine Session kann also ihren Zug beenden, statt zu warten.
 Kommt eine neue Session gar nicht bis zu ihrem Auftrag, meldet der Client das der auftraggebenden
 Session mit den letzten Zeilen ihres Bildschirms: wenn sie vorher auf eine Entscheidung wartet (etwa
-ob dem Ordner vertraut wird — die muss jemand am Client treffen) und wenn sie vorher endet.
+ob dem Ordner vertraut wird — die muss jemand am Client treffen) und wenn sie vorher endet. Endet
+sie später, ohne dass der Server sie beendet hat (Absturz, am Client geschlossen), kommt ebenfalls
+eine Nachricht; `session_resume` setzt sie fort.
 Pfade der Gegenseite gelten relativ zum Arbeitsordner ihrer Session und dürfen ihn nicht verlassen;
 Dateien bis 1 GiB, geprüft per SHA-256.
 
