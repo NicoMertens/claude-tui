@@ -564,7 +564,7 @@ bekommt Claude Code während des Aufrufs als Fortschrittsmeldung. In der Liste t
 ungelesenen Nachrichten ` ✉`, auf dem Client eine vom Server gestartete ` ⇆`.
 
 Auf dem Server steht unter den Verzeichnissen jeder gekoppelte Client als eigener Abschnitt
-(`⇄ <Rechner> · online` in Grün bzw. `· offline`) mit Titel und Zustand seiner Sessions; er lässt sich ein-
+(`⇄ <Rechner> · online` in Grün bzw. `· offline`) mit Titel und Zustand seiner Sessions — offline nur die Überschrift, weil der letzte Stand veraltet wäre; er lässt sich ein-
 und ausklappen wie die anderen. Diese Sessions laufen auf dem Client: `Enter` zeigt nur, wo und in
 welchem Verzeichnis, dazu die Adresse `<Rechner>/@name`, unter der Sessions sie mit den
 Werkzeugen erreichen (`@name` wie in der Fensterleiste auf dem Client). `Entf` löscht nach einer

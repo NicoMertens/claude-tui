@@ -2239,9 +2239,15 @@ impl App {
                             Some(name) => format!("{}/@{name} ({})", node.name, s.id),
                             None => format!("{}/{}", node.name, s.id),
                         };
+                        // Offline ist der gemeldete Zustand veraltet.
+                        let status = if node.online {
+                            s.status.as_str()
+                        } else {
+                            "unknown"
+                        };
                         out.push_str(&format!(
-                            "  {address}  {}  \"{}\"  {}{mine}\n",
-                            s.status, s.title, s.cwd
+                            "  {address}  {status}  \"{}\"  {}{mine}\n",
+                            s.title, s.cwd
                         ));
                     }
                     if node.sessions.is_empty() {
@@ -2706,12 +2712,13 @@ impl App {
             .nodes
             .values()
             .map(|node| {
+                // Offline ist der gemeldete Stand veraltet (eine Session stünde etwa weiter auf
+                // „working“): dann nur die Überschrift.
+                let sessions = node.sessions.iter().filter(|_| node.online);
                 list::node_group(
                     &node.name,
                     node.online,
-                    node.sessions
-                        .iter()
-                        .map(|s| (s.id.clone(), s.title.clone(), remote_status(&s.status))),
+                    sessions.map(|s| (s.id.clone(), s.title.clone(), remote_status(&s.status))),
                 )
             })
             .collect();
