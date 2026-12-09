@@ -4,6 +4,8 @@ Je Version die wichtigsten Neuerungen für Nutzer, ein Punkt je Zeile (GitHub br
 jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als Beschreibung
 übernommen (siehe [docs/release.md](docs/release.md)).
 
+## 1.22.0
+
 ## 1.21.0
 
 - `session_resume` setzt eine beendete Remote-Session auf dem Client mit ihrem Verlauf fort, auf Wunsch mit neuem Auftrag.
