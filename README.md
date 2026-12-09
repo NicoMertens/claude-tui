@@ -60,6 +60,23 @@ Details zu allem stehen in der [Bedienung](docs/bedienung.md).
   Hintergrund-Sessions (`claude --bg`) verbindet es per `claude attach`.
 - Sessionwechsel in Claude (`/resume`, `/clear`, `/branch`) übernehmen Fenster und Liste.
 
+**Andere Rechner (Remote)**
+
+- Eine Session lagert Arbeit auf einen anderen Rechner aus (z. B. lange Testläufe auf einer VM):
+  Ein Rechner ist **Server**, die anderen verbinden sich als **Client** (`Ctrl+A l`). Verbindung
+  verschlüsselt (Noise), Kopplung per Code-Vergleich am Server.
+- Claude bekommt dafür **MCP-Werkzeuge**: Sessions auf dem Client starten (mit Modell und
+  Berechtigungsmodus), fortsetzen, unterbrechen, beenden oder ganz löschen; Nachrichten in beide
+  Richtungen; Dateien und ganze Ordner abgleichen (nur Änderungen), Verzeichnisse ansehen.
+- **Antworten kommen von allein:** Ist die auftraggebende Session untätig, tippt claude-tui
+  eingehende Nachrichten als Prompt ein. Hängt eine Remote-Session (z. B. am Ordner-Vertrauen) oder
+  endet sie unerwartet, meldet der Client das mit den letzten Bildschirmzeilen.
+- Auf dem Server stehen die Clients mit ihren Sessions in der Liste (`online` grün, offline ohne
+  Sessions); `Entf` löscht eine Remote-Session. `⇆` markiert über das Netz gestartete Sessions,
+  die Statusleiste nennt ihren Auftraggeber.
+- **Fortschritt** großer Übertragungen (Dateien, Bytes, Tempo, Restzeit) in der Statusleiste und
+  für Claude. Alte Remote-Sessions und lange offline gebliebene Clients werden aufgeräumt.
+
 **Bedienung**
 
 - Alle Befehle im **`Ctrl+A`-Menü**, das über dem Bereich mit dem Fokus erscheint.
