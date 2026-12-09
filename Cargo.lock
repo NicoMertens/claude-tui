@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "claude-tui"
-version = "1.22.0"
+version = "1.23.0"
 dependencies = [
  "anyhow",
  "arboard",
