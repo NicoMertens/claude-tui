@@ -158,8 +158,11 @@ Schnellwahl-Nummer) — mit demselben Symbol wie in der Sessionliste; ist Claude
 kein Zustand. Die Sessionliste nutzt dieselben Farben.
 Hinter dem Titel steht gedämpft der Name, unter dem andere Claude-Sessions diese finden, z. B.
 `@dataline-96` (Claude Code meldet ihn in `~/.claude/sessions/<PID>.json`). Ohne `/rename` bildet
-Claude Code ihn aus Ordner und ID, er weicht dann vom angezeigten Titel ab: Wer einer anderen Session
-etwas ausrichten lassen will, nennt diesen Namen.
+Claude Code ihn aus dem Ordner und zwei zufälligen Zeichen, er weicht dann vom angezeigten Titel ab:
+Wer einer anderen Session etwas ausrichten lassen will, nennt diesen Namen. Er gilt nur, solange der
+Prozess läuft — nach einem Neustart (auch von claude-tui, das die Sessions mit `--resume` neu
+startet) vergibt Claude Code einen neuen; nur ein Name aus `/rename` bleibt. claude-tui speichert ihn
+deshalb nirgends und verweist dauerhaft immer über die Session-ID.
 Rechts in der Fensterleiste steht die Claude-Code-Version der Session (z. B. `v2.1.326`), gelesen aus
 ihrem Protokoll; sie erscheint, sobald Claude die erste Nachricht dort festgehalten hat. Gehört die
 Session zu einer Gruppe, steht davor deren Name mit ⚑ (z. B. `⚑ Kunde A · v2.1.326`).
@@ -570,8 +573,9 @@ eine solche Session gewählt, nennt die Statusleiste ihren Auftraggeber: auf dem
 Auf dem Server steht unter den Verzeichnissen jeder gekoppelte Client als eigener Abschnitt
 (`⇄ <Rechner> · online` in Grün bzw. `· offline`) mit Titel und Zustand seiner Sessions — offline nur die Überschrift, weil der letzte Stand veraltet wäre; er lässt sich ein-
 und ausklappen wie die anderen. Diese Sessions laufen auf dem Client: `Enter` zeigt nur, wo und in
-welchem Verzeichnis, dazu die Adresse `<Rechner>/@name`, unter der Sessions sie mit den
-Werkzeugen erreichen (`@name` wie in der Fensterleiste auf dem Client). `Entf` löscht nach einer
+welchem Verzeichnis, dazu die Adresse `<Rechner>/<Session-ID>`, unter der Sessions sie mit den
+Werkzeugen erreichen, und als Merkhilfe ihren aktuellen `@name` (wie in der Fensterleiste auf dem
+Client). `Entf` löscht nach einer
 Rückfrage eine vom Server gestartete Session auf dem Client endgültig (wie `session_stop` mit
 `delete`); Öffnen, Markieren oder Umbenennen gibt es hier nicht. Den Titel einer neuen Remote-Session bestimmt die auftraggebende
 Session (`title` bei `session_start`, angelehnt an ihren eigenen); claude-tui setzt ihn auf dem
@@ -584,7 +588,7 @@ Client als eigenen Titel wie `Ctrl+A r`.
 |---|---|
 | `nodes` | Clients mit ihren Sessions, dazu je Client Version, Betriebssystem, erlaubte Verzeichnisse und Höchstzahl der Sessions |
 | `session_start` | Session auf einem Client starten: Rechner, Verzeichnis dort, Auftrag als Prompt; optional `model` und `permission_mode` (`default`, `acceptEdits`, `plan`, `auto` — Modi ganz ohne Rückfragen nur am Client selbst) |
-| `send` | Nachricht an eine Session auf einem Client (`<Rechner>/@name` oder `<Rechner>/<Session-ID>`) |
+| `send` | Nachricht an eine Session auf einem Client (`<Rechner>/<Session-ID>`; `<Rechner>/@name` geht auch, aber nur, solange die Session nicht neu gestartet wurde) |
 | `inbox` / `wait_message` | eingegangene Nachrichten abholen bzw. auf eine warten; `wait_message` mit `from` nur auf Nachrichten, deren Absender den Text enthält (Rechner, Session-ID oder Titel) |
 | `session_status` / `session_stop` | Zustand einer Remote-Session abfragen bzw. sie beenden; mit `delete` wird sie auf dem Client auch gelöscht (Protokoll samt Einträgen in claude-tui), sonst bleibt sie dort gespeichert. `session_stop` wartet auf die Antwort des Clients und meldet einen Fehler (etwa „not running“) zurück |
 | `session_resume` | beendete Remote-Session auf dem Client fortsetzen (mit ihrem Verlauf), optional mit neuem Auftrag (`prompt`) sowie `model` und `permission_mode` |

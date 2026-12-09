@@ -457,9 +457,11 @@ fn tools(mode: Mode, has_origin: bool) -> Value {
             ),
             tool(
                 "send",
-                "Send a message to a session on a client machine (target <node>/@<name> as nodes \
-                 lists it, or <node>/<session-id>; the same for all tools with a target). It is \
-                 queued while the machine is offline.",
+                "Send a message to a session on a client machine (target <node>/<session-id> as \
+                 session_start returns it or nodes lists it; the same for all tools with a target). \
+                 <node>/@<name> works too, but Claude Code gives the session a new name whenever it \
+                 restarts: use it right away, never keep it for later. It is queued while the \
+                 machine is offline.",
                 json!({ "target": text, "text": text }),
                 &["target", "text"],
             ),
@@ -2188,7 +2190,10 @@ impl App {
         });
         match by_name {
             Some(session) => Ok((peer, session.id.clone())),
-            None if id.starts_with('@') => Err(format!("no session {id} on {node} (see nodes)")),
+            None if id.starts_with('@') => Err(format!(
+                "no session {id} on {node}; names change when a session restarts, use \
+                 {node}/<session-id> (see nodes)"
+            )),
             None => Ok((peer, id.to_string())),
         }
     }
@@ -2235,8 +2240,9 @@ impl App {
                         } else {
                             ""
                         };
+                        // Die ID bleibt; der `@name` gilt nur, solange der Prozess läuft.
                         let address = match &s.name {
-                            Some(name) => format!("{}/@{name} ({})", node.name, s.id),
+                            Some(name) => format!("{}/{} (now @{name})", node.name, s.id),
                             None => format!("{}/{}", node.name, s.id),
                         };
                         // Offline ist der gemeldete Zustand veraltet.
@@ -2736,9 +2742,10 @@ impl App {
         match found {
             Some((node, s)) => {
                 let state = if node.online { "" } else { ", machine offline" };
-                // Mit dem `@name`, unter dem Sessions sie über die Werkzeuge erreichen.
+                // Adresse für die Werkzeuge mit der ID; der `@name` nur als Merkhilfe, er gilt
+                // nur, solange der Prozess läuft.
                 let address = match &s.name {
-                    Some(name) => format!("{}/@{name}", node.name),
+                    Some(name) => format!("{target} (now @{name})"),
                     None => target.to_string(),
                 };
                 format!(

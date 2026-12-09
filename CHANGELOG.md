@@ -6,6 +6,8 @@ jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als
 
 ## 1.22.0
 
+- Remote-Sessions werden überall mit `<Rechner>/<Session-ID>` adressiert (`nodes`, `Enter` auf dem Server); der `@name` steht nur noch als Merkhilfe daneben, weil Claude Code ihn bei jedem Neustart der Session neu vergibt.
+
 ## 1.21.0
 
 - `session_resume` setzt eine beendete Remote-Session auf dem Client mit ihrem Verlauf fort, auf Wunsch mit neuem Auftrag.
