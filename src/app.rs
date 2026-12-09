@@ -588,7 +588,7 @@ impl App {
     }
 
     /// Die gewählte Zeile, auch eine Session auf einem Client.
-    fn selected_any(&self) -> Option<&Entry> {
+    pub fn selected_any(&self) -> Option<&Entry> {
         match self.visible_cursor()? {
             Cursor::Session(id) => list::flatten(&self.groups).find(|e| e.claude_id == id),
             Cursor::Heading(_) | Cursor::Notepad | Cursor::Todo | Cursor::Notes => None,

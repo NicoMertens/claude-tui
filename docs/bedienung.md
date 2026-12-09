@@ -561,7 +561,11 @@ In der Statusleiste steht der Zustand (`⇄ server on port 7420`, `⇄ connected
 Übertragung auf beiden Rechnern auch ihr Fortschritt, z. B. `↑ vm 340/1200 files · 1.2 GB/3.4 GB ·
 45.0 MB/s · 0:52 left` (`↑` senden, `↓` empfangen; `(+1)`, wenn mehrere laufen). Denselben Text
 bekommt Claude Code während des Aufrufs als Fortschrittsmeldung. In der Liste trägt eine Session mit
-ungelesenen Nachrichten ` ✉`, auf dem Client eine vom Server gestartete ` ⇆`.
+ungelesenen Nachrichten ` ✉`, eine über das Netz gestartete ` ⇆` — auf dem Client die vom Server
+gestarteten, auf dem Server die Sessions eines Clients, die eine eigene Session gestartet hat. Ist
+eine solche Session gewählt, nennt die Statusleiste ihren Auftraggeber: auf dem Client
+`⇆ started by <Server> · "<Titel>"`, auf dem Server `⇆ started by "<Titel>"` (bzw.
+`"an ended session"`, wenn die auftraggebende Session nicht mehr da ist).
 
 Auf dem Server steht unter den Verzeichnissen jeder gekoppelte Client als eigener Abschnitt
 (`⇄ <Rechner> · online` in Grün bzw. `· offline`) mit Titel und Zustand seiner Sessions — offline nur die Überschrift, weil der letzte Stand veraltet wäre; er lässt sich ein-

@@ -287,6 +287,18 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
     if app.active_only {
         left.push(filter_line(app, width));
     }
+    // Gewählte, über das Netz gestartete Session: wer sie angestoßen hat.
+    if let Some(by) = app
+        .selected_any()
+        .and_then(|e| app.started_by(&e.claude_id))
+    {
+        left.push(status_line(
+            "⇆ ",
+            theme::MENU,
+            &format!("started by {by}"),
+            width,
+        ));
+    }
     if let Some(notice) = &app.notice {
         left.push(Line::from(Span::styled(
             notice.clone(),
@@ -681,12 +693,13 @@ fn entry_line(app: &App, entry: &Entry, selected: bool, width: usize) -> Line<'s
         Some(_) => format!(" {}", theme::NOTE_ICON),
         None => String::new(),
     };
-    // Ungelesene Nachrichten anderer Rechner, vom Server gestartete Session (auf dem Client).
+    // Ungelesene Nachrichten anderer Rechner; über das Netz gestartete Session (auf dem Client vom
+    // Server, auf dem Server von einer eigenen Session).
     let unread = entry.running.map_or(0, |id| app.unread_of(id));
     let badges = format!(
         "{}{}",
         if unread > 0 { " ✉" } else { "" },
-        if app.is_remote_started(&entry.claude_id) {
+        if app.started_by(&entry.claude_id).is_some() {
             " ⇆"
         } else {
             ""

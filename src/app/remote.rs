@@ -2750,9 +2750,33 @@ impl App {
         }
     }
 
-    /// Vom Server gestartete Session (Kennzeichen in der Liste des Clients)?
-    pub fn is_remote_started(&self, claude_id: &str) -> bool {
-        self.remote.is_remote_started([claude_id, claude_id])
+    /// Wer eine Session angestoßen hat, für Kennzeichen und Statusleiste: auf dem Client der Server
+    /// und die auftraggebende Session dort (`vm · "Titel"`), auf dem Server für Einträge
+    /// `<Rechner>/<Claude-ID>` die eigene Session, die sie gestartet hat (`"Titel"`). `None` für
+    /// Sessions, die niemand über das Netz gestartet hat.
+    pub fn started_by(&self, claude_id: &str) -> Option<String> {
+        if let Some(origin) = self.remote.origin_of([claude_id, claude_id]) {
+            return Some(format!(
+                "{} · \"{}\"",
+                self.peer_label(&origin.peer),
+                origin.title
+            ));
+        }
+        let (node, id) = claude_id.split_once('/')?;
+        let (_, node) = self.remote.node_by_name(node)?;
+        let origin = node
+            .sessions
+            .iter()
+            .find(|s| s.id == id)?
+            .origin
+            .as_deref()?;
+        let title = match self.session_by_key(origin) {
+            Some(running) => self.title_of(running),
+            None => list::flatten(&self.groups)
+                .find(|e| e.claude_id == origin)
+                .map_or_else(|| "an ended session".to_string(), |e| e.title.clone()),
+        };
+        Some(format!("\"{title}\""))
     }
 }
 
