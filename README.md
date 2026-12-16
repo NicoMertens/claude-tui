@@ -72,7 +72,7 @@ Details zu allem stehen in der [Bedienung](docs/bedienung.md).
   eingehende Nachrichten als Prompt ein. Hängt eine Remote-Session (z. B. am Ordner-Vertrauen) oder
   endet sie unerwartet, meldet der Client das mit den letzten Bildschirmzeilen.
 - Auf dem Server stehen die Clients mit ihren Sessions in der Liste (`online` grün, offline ohne
-  Sessions); `Entf` löscht eine Remote-Session. `⇆` markiert über das Netz gestartete Sessions,
+  Sessions); `Entf` löscht eine Remote-Session, auch eine am Client selbst gestartete. `⇆` markiert über das Netz gestartete Sessions,
   die Statusleiste nennt ihren Auftraggeber.
 - **Fortschritt** großer Übertragungen (Dateien, Bytes, Tempo, Restzeit) in der Statusleiste und
   für Claude. Alte Remote-Sessions und lange offline gebliebene Clients werden aufgeräumt.

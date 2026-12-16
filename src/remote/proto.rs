@@ -91,12 +91,16 @@ pub enum Body {
     },
     /// Server an Client: Session beenden; mit `delete` auch ihr Protokoll löschen, sodass auf dem
     /// Client nichts von ihr bleibt. Ist `req` nicht 0, antwortet der Client mit `Stopped`.
+    /// `any`: vom Nutzer in der Sessionliste des Servers angestoßen — dann darf er jede Session
+    /// des Clients löschen, nicht nur die vom Server gestarteten.
     Stop {
         #[serde(default)]
         req: u64,
         session: String,
         #[serde(default)]
         delete: bool,
+        #[serde(default)]
+        any: bool,
     },
     /// Client an Server: Ergebnis von `Stop`.
     Stopped { req: u64, error: Option<String> },
@@ -363,7 +367,8 @@ mod tests {
                 body: Body::Stop {
                     req: 0,
                     session: "x".into(),
-                    delete: false
+                    delete: false,
+                    any: false
                 }
             })
         );

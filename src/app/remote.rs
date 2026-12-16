@@ -866,7 +866,7 @@ impl App {
             .cloned()
             .collect();
         for key in old {
-            let _ = self.delete_remote_started(&key, None);
+            let _ = self.delete_for_server(&key, None);
         }
     }
 
@@ -938,6 +938,17 @@ impl App {
             .iter()
             .find(|s| s.hook_id() == key || s.claude_id == key)
             .map(|s| s.id)
+    }
+
+    /// Client: Hat `peer` die Session gestartet? Der Auftraggeber steht unter der Claude-ID beim
+    /// Start; hat sie sich seither geändert (`/clear`), meldet der Client die neue — deshalb über
+    /// beide Schlüssel der laufenden Session.
+    fn started_by_peer(&self, peer: &str, session: &str) -> bool {
+        let origin = match self.session_by_key(session).and_then(|id| self.keys_of(id)) {
+            Some([start, current]) => self.remote.origin_of([&start, &current]).cloned(),
+            None => self.remote.origins.get(session).cloned(),
+        };
+        origin.is_some_and(|o| o.peer == peer)
     }
 
     fn keys_of(&self, id: SessionId) -> Option<[String; 2]> {
@@ -1049,8 +1060,9 @@ impl App {
                 req,
                 session,
                 delete,
+                any,
             } => {
-                let result = self.stop_for(&peer, &session, delete);
+                let result = self.stop_for(&peer, &session, delete, any);
                 if req != 0 {
                     let error = result.err();
                     self.send_reliable(&peer, Body::Stopped { req, error });
@@ -1365,11 +1377,7 @@ impl App {
     /// will. Der Client lässt das nur für Sessions zu, die dieser Server gestartet hat.
     fn file_target(&self, peer: &str, session: &str, path: &str) -> anyhow::Result<PathBuf> {
         if self.remote.settings.mode == Mode::Client {
-            let started_by_peer = self
-                .remote
-                .origins
-                .get(session)
-                .is_some_and(|o| o.peer == peer);
+            let started_by_peer = self.started_by_peer(peer, session);
             anyhow::ensure!(
                 started_by_peer,
                 "the session was not started by this server"
@@ -1653,22 +1661,10 @@ impl App {
         }
     }
 
-    /// Server: Session auf einem Client dort löschen lassen (`Entf` in der Sessionliste). Der Client
-    /// löscht nur, was dieser Rechner gestartet hat.
+    /// Server: Session auf einem Client dort löschen lassen (`Entf` in der Sessionliste) — jede,
+    /// auch eine am Client selbst gestartete.
     pub(super) fn delete_remote(&mut self, target: &str) {
-        let resolved = self.resolve_target(target).and_then(|(peer, id)| {
-            let started_here = self
-                .remote
-                .nodes
-                .get(&peer)
-                .is_some_and(|n| n.sessions.iter().any(|s| s.id == id && s.origin.is_some()));
-            if started_here {
-                Ok((peer, id))
-            } else {
-                Err("only sessions started from this machine can be deleted there".to_string())
-            }
-        });
-        match resolved {
+        match self.resolve_target(target) {
             Ok((peer, id)) => {
                 let note = self.sent_note(&peer);
                 self.send_stop(peer, id, true, Some(target.to_string()));
@@ -1678,7 +1674,8 @@ impl App {
         }
     }
 
-    /// Server: `Stop` an einen Client; die Antwort `Stopped` beendet den Auftrag `req`.
+    /// Server: `Stop` an einen Client; die Antwort `Stopped` beendet den Auftrag `req`. Mit
+    /// `notice` kommt der Auftrag aus der Sessionliste — dann darf er jede Session löschen.
     fn send_stop(
         &mut self,
         peer: String,
@@ -1693,6 +1690,7 @@ impl App {
                 req,
                 session,
                 delete,
+                any: notice.is_some(),
             },
         );
         self.remote
@@ -1701,20 +1699,38 @@ impl App {
         req
     }
 
-    /// Client: `Stop` des Servers ausführen. Nur Sessions, die dieser Server gestartet hat.
-    fn stop_for(&mut self, peer: &str, session: &str, delete: bool) -> Result<(), String> {
-        let allowed = self
-            .remote
-            .origins
-            .get(session)
-            .is_some_and(|o| o.peer == peer);
+    /// Client: `Stop` des Servers ausführen. Nur Sessions, die dieser Server gestartet hat — außer
+    /// beim Löschen aus der Sessionliste des Servers (`any`): das gilt für jede Session hier.
+    fn stop_for(
+        &mut self,
+        peer: &str,
+        session: &str,
+        delete: bool,
+        any: bool,
+    ) -> Result<(), String> {
+        let running = self.session_by_key(session);
+        let allowed = (delete && any) || self.started_by_peer(peer, session);
         if !allowed {
             return Err(format!("{session} was not started by this server"));
         }
-        let running = self.session_by_key(session);
         if delete {
-            self.delete_remote_started(session, running)
-        } else if let Some(id) = running {
+            let title = match running {
+                Some(id) => self.title_of(id),
+                None => self
+                    .titles
+                    .get(session)
+                    .cloned()
+                    .or_else(|| self.store.get(session).map(|s| s.title))
+                    .unwrap_or_else(|| session.to_string()),
+            };
+            let result = self.delete_for_server(session, running);
+            if result.is_ok() {
+                let server = self.peer_label(peer);
+                self.flash_notice(format!("{server} deleted \"{title}\""));
+            }
+            return result;
+        }
+        if let Some(id) = running {
             self.remove_process(id);
             Ok(())
         } else {
@@ -1724,21 +1740,17 @@ impl App {
 
     /// Client: Session im Auftrag des Servers endgültig löschen — Prozess, Protokoll, Einträge in
     /// claude-tui sowie Auftraggeber und Postfach.
-    fn delete_remote_started(
-        &mut self,
-        key: &str,
-        running: Option<SessionId>,
-    ) -> Result<(), String> {
-        let claude_id = running
-            .and_then(|id| self.session(id))
-            .map_or_else(|| key.to_string(), |s| s.claude_id.clone());
+    fn delete_for_server(&mut self, key: &str, running: Option<SessionId>) -> Result<(), String> {
+        let [start_id, claude_id] = running
+            .and_then(|id| self.keys_of(id))
+            .unwrap_or_else(|| [key.to_string(), key.to_string()]);
         let result = self
             .delete_session(&claude_id)
             .map_err(|e| format!("{e:#}"));
         if let Err(e) = &result {
             self.flash_notice(format!("deleting a session for the server failed: {e}"));
         }
-        for k in [key, claude_id.as_str()] {
+        for k in [key, start_id.as_str(), claude_id.as_str()] {
             self.remote.origins.remove(k);
             self.remote.inbox.remove(k);
         }
@@ -1801,11 +1813,7 @@ impl App {
         prompt: String,
         options: StartOptions,
     ) -> anyhow::Result<String> {
-        let started_by_peer = self
-            .remote
-            .origins
-            .get(session)
-            .is_some_and(|o| o.peer == peer);
+        let started_by_peer = self.started_by_peer(peer, session);
         anyhow::ensure!(started_by_peer, "{session} was not started by this server");
         anyhow::ensure!(
             self.session_by_key(session).is_none(),
@@ -1839,11 +1847,7 @@ impl App {
 
     /// Client: laufende Session des Servers unterbrechen, wie `Esc` am Client.
     fn interrupt_for(&mut self, peer: &str, session: &str) -> Result<(), String> {
-        let started_by_peer = self
-            .remote
-            .origins
-            .get(session)
-            .is_some_and(|o| o.peer == peer);
+        let started_by_peer = self.started_by_peer(peer, session);
         if !started_by_peer {
             return Err(format!("{session} was not started by this server"));
         }

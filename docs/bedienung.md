@@ -576,8 +576,10 @@ und ausklappen wie die anderen. Diese Sessions laufen auf dem Client: `Enter` ze
 welchem Verzeichnis, dazu die Adresse `<Rechner>/<Session-ID>`, unter der Sessions sie mit den
 Werkzeugen erreichen, und als Merkhilfe ihren aktuellen `@name` (wie in der Fensterleiste auf dem
 Client). `Entf` löscht nach einer
-Rückfrage eine vom Server gestartete Session auf dem Client endgültig (wie `session_stop` mit
-`delete`); Öffnen, Markieren oder Umbenennen gibt es hier nicht. Den Titel einer neuen Remote-Session bestimmt die auftraggebende
+Rückfrage die Session auf dem Client endgültig (Prozess, Protokoll samt Einträgen in claude-tui) —
+jede, auch eine am Client selbst gestartete; der Client meldet das mit einem Hinweis. Die Werkzeuge
+(`session_stop` mit `delete`) dürfen dagegen nur vom Server gestartete Sessions löschen.
+Öffnen, Markieren oder Umbenennen gibt es hier nicht. Den Titel einer neuen Remote-Session bestimmt die auftraggebende
 Session (`title` bei `session_start`, angelehnt an ihren eigenen); claude-tui setzt ihn auf dem
 Client als eigenen Titel wie `Ctrl+A r`.
 

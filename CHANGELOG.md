@@ -6,6 +6,9 @@ jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als
 
 ## 1.23.0
 
+- `Entf` auf dem Server löscht jede Session eines Clients, nicht mehr nur die vom Server gestarteten; der Client meldet das mit einem Hinweis (Client und Server brauchen 1.23.0).
+- Beenden, Unterbrechen, Fortsetzen und Dateizugriffe aus der Ferne lehnt der Client nicht mehr mit „not started by this server“ ab, wenn sich die Session-ID einer vom Server gestarteten Session geändert hat (etwa nach `/clear`).
+
 ## 1.22.0
 
 - Remote-Sessions werden überall mit `<Rechner>/<Session-ID>` adressiert (`nodes`, `Enter` auf dem Server); der `@name` steht nur noch als Merkhilfe daneben, weil Claude Code ihn bei jedem Neustart der Session neu vergibt.
