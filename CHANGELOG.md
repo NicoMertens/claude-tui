@@ -4,12 +4,9 @@ Je Version die wichtigsten Neuerungen für Nutzer, ein Punkt je Zeile (GitHub br
 jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als Beschreibung
 übernommen (siehe [docs/release.md](docs/release.md)).
 
-## 1.24.0
-
-- Dispatcher: Die Lastmessung zählt jeden laufenden Build- oder Testlauf einzeln (je oberstem Prozess) und ordnet Kindprozesse über die Elternkette zu — Build-Knoten in der Build-Phase von `dotnet test` belegen den Platz des Testlaufs, nicht eines Builds.
-
 ## 1.23.0
 
+- Dispatcher: Die Lastmessung zählt jeden laufenden Build- oder Testlauf einzeln (je oberstem Prozess) und ordnet Kindprozesse über die Elternkette zu — Build-Knoten in der Build-Phase von `dotnet test` belegen den Platz des Testlaufs, nicht eines Builds.
 - Dispatcher für Build- und Testläufe: Sessions fragen vor einem Lauf an (MCP-Werkzeug `dispatch_request`, `claude-tui dispatch` oder HTTP) und bekommen „lokal“, „auf Rechner X“ oder „warten“; Grenzen und Arten von Läufen stehen in `dispatch.json`, gemessene Last zählt mit.
 - `Entf` auf dem Server löscht jede Session eines Clients, nicht mehr nur die vom Server gestarteten; der Client meldet das mit einem Hinweis (Client und Server brauchen 1.23.0).
 - Beenden, Unterbrechen, Fortsetzen und Dateizugriffe aus der Ferne lehnt der Client nicht mehr mit „not started by this server“ ab, wenn sich die Session-ID einer vom Server gestarteten Session geändert hat (etwa nach `/clear`).
