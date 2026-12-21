@@ -39,6 +39,9 @@ const MAX_HEADERS: usize = 64;
 /// Gleichzeitig bearbeitete Verbindungen; weitere werden ohne Antwort geschlossen.
 const MAX_CONNECTIONS: usize = 32;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
+/// Nachlesen beim Schließen (siehe [`close_gracefully`]): höchstens so lange und so viel.
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+const DRAIN_MAX: u64 = 1024 * 1024;
 /// Obergrenze für eine ganze Anfrage — tröpfelnde Absender belegen sonst dauerhaft Plätze.
 const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 
@@ -91,10 +94,21 @@ pub fn serve(
                             until: Instant::now() + REQUEST_DEADLINE,
                         };
                         handler(read_request(BufReader::new(reader), &paths), &mut writer);
+                        close_gracefully(&mut writer);
                     });
             }
         })?;
     Ok(())
+}
+
+/// Beendet die Verbindung, ohne dass die Antwort verloren geht: Schließt Windows einen Socket, in
+/// dem noch ungelesene Daten liegen (abgelehnte Anfrage, Body nicht gelesen), schickt es einen
+/// Reset, und der Absender verliert die schon geschriebene Antwort. Deshalb erst die Schreibseite
+/// schließen und kurz lesen, was noch kommt.
+fn close_gracefully(stream: &mut TcpStream) {
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(DRAIN_TIMEOUT));
+    let _ = std::io::copy(&mut stream.take(DRAIN_MAX), &mut std::io::sink());
 }
 
 /// Schreibt eine Antwort mit JSON-Body.
