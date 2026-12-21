@@ -1,6 +1,6 @@
 name: Release
 
-# Jeder Push auf `release` baut alle Plattformen und legt das GitHub-Release v<Version aus Cargo.toml>
+# Jeder Push auf `release` baut Windows und Linux und legt das GitHub-Release v<Version aus Cargo.toml>
 # samt Tag an. Ist die Version schon veröffentlicht oder fehlt ihr Abschnitt in CHANGELOG.md, bricht
 # der Lauf vor dem Build ab.
 on:
@@ -60,8 +60,8 @@ jobs:
           - { os: windows-latest, target: x86_64-pc-windows-msvc, ext: .exe }
           - { os: windows-latest, target: aarch64-pc-windows-msvc, ext: .exe }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, ext: '' }
-          - { os: macos-latest, target: aarch64-apple-darwin, ext: '' }
-          - { os: macos-latest, target: x86_64-apple-darwin, ext: '' }
+          # Kein macOS: die gehosteten macOS-Runner nahmen die Jobs wiederholt nicht an (Kapazität),
+          # und das blockierte das ganze Release. Die CI prüft macOS weiter.
     runs-on: ${{ matrix.os }}
     defaults:
       run:

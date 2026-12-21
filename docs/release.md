@@ -27,8 +27,10 @@ von Cargo, im Git ignoriert und jederzeit mit `cargo clean` löschbar.
 | `ci.yml` | Push auf `develop`, Pull Request | `cargo fmt --check`, `clippy -D warnings`, `cargo test` auf Windows, Linux, macOS |
 | `release.yml` | Push auf `release` (oder manuell) | Version aus `Cargo.toml` lesen, ihren Abschnitt aus `CHANGELOG.md` holen, Build für 5 Ziele, GitHub-Release mit Tag `v<Version>`, Beschreibung, Binaries und Prüfsummen |
 
-Ziele: `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`,
-`aarch64-apple-darwin`, `x86_64-apple-darwin`.
+Ziele: `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`.
+Für macOS gibt es keine Release-Dateien mehr: Die gehosteten macOS-Runner haben die Jobs mehrfach nicht
+angenommen und damit das ganze Release blockiert. Die CI prüft macOS weiter; dort baut man selbst
+(siehe oben).
 
 ## Release-Dateien
 

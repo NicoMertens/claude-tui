@@ -114,13 +114,16 @@ Details zu allem stehen in der [Bedienung](docs/bedienung.md).
 
 ## Installieren
 
-Fertige Programme für Windows, Linux und macOS gibt es unter
+Fertige Programme für Windows und Linux gibt es unter
 [Releases](https://github.com/NicoMertens/claude-tui/releases) — je Plattform eine einzelne Datei
-`claude-tui-v<Version>-<Ziel>[.exe]`. Herunterladen (unter Linux/macOS `chmod +x`), dann:
+`claude-tui-v<Version>-<Ziel>[.exe]`. Herunterladen (unter Linux `chmod +x`), dann:
 
 ```
 claude-tui install     # kopiert sich an einen festen Ort und trägt ihn in den PATH ein
 ```
+
+Unter macOS selbst bauen ([Selbst bauen](#selbst-bauen)) und die Binary aus `target/release/`
+genauso installieren; `claude-tui update` findet dort keine Release-Datei.
 
 Danach startet `claude-tui` in jedem neuen Terminal. Unter Windows landet es in
 `%LOCALAPPDATA%\Programs\claude-tui` (Benutzer-PATH, keine Adminrechte), unter Linux/macOS in
