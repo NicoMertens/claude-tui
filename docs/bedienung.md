@@ -648,7 +648,7 @@ Dispatcher aus.
   "pools": { "test": 1, "build": 2 },
   "kinds": {
     "build": { "watch": ["MSBuild.dll", "MSBuild.exe"] },
-    "unit":  { "pool": "test", "watch": ["testhost", "vstest.console"],
+    "unit":  { "pool": "test", "watch": ["dotnet test", "testhost", "vstest.console"],
                "remote_from_size": 4, "overflow_remote": true },
     "e2e":   { "pool": "test", "watch": ["e2e-runner"], "remote_from_size": 1 }
   },
@@ -661,7 +661,7 @@ Dispatcher aus.
 | `port` | fester Port auf `127.0.0.1` (47611); gilt nach einem Neustart von claude-tui |
 | `pools` | lokale Läufe zugleich je Pool; ein Pool ohne Eintrag erlaubt 1 |
 | `kinds.<Art>.pool` | Pool der Art (ihr eigener Name) — Arten im selben Pool teilen sich die Grenze |
-| `kinds.<Art>.watch` | Textstücke in Prozessname oder Kommandozeile, an denen die Lastmessung Läufe dieser Art erkennt |
+| `kinds.<Art>.watch` | Textstücke in Prozessname oder Kommandozeile (ohne Groß-/Kleinschreibung), an denen die Lastmessung Läufe dieser Art erkennt — auch den startenden Befehl (`dotnet test`), damit seine Kindprozesse zu ihm zählen |
 | `kinds.<Art>.remote_from_size` | ab dieser Größe lieber auf einem Client (nie) |
 | `kinds.<Art>.overflow_remote` | ist lokal kein Platz, auf einen Client ausweichen statt zu warten (`false`) |
 | `nodes` | Clients für Läufe, in der Reihenfolge der Bevorzugung; `on_request`: nur, wenn die Anfrage ihn nennt; je Client `max_runs`, `max_sessions` |
@@ -680,12 +680,20 @@ eine. Sonst lokal, wenn im Pool ein Platz frei ist, niemand davor wartet und die
 Sonst ausweichen (`overflow_remote`) oder warten. Wartende behalten ihren Platz, solange sie mit
 ihrem Ticket wenigstens alle `heartbeat_seconds` erneut fragen.
 
-**Was zählt:** Zusagen und gemessene Last. Alle 10 s misst claude-tui die Prozesse (unter Windows
-mit einem dauerhaft laufenden PowerShell, sonst mit `ps`). Arbeitet ein Prozess einer Art
-(`watch`, mindestens 5 % eines Kerns), belegt die Art mindestens einen Platz, auch ohne Anfrage —
-etwa ein Build in der IDE oder Tests von Hand. Liegengebliebene, untätige Prozesse zählen nicht.
+**Was zählt:** Zusagen und gemessene Läufe, je Art das Größere von beiden. Alle 10 s misst
+claude-tui die Prozesse samt Elternprozess (unter Windows mit einem dauerhaft laufenden
+PowerShell, sonst mit `ps`). Ein **Lauf** ist der oberste Prozess der Elternkette, auf den ein
+`watch`-Muster passt, mit allen Prozessen darunter, und er hat dessen Art: Build-Knoten und
+Testhosts unter `dotnet test` zählen zusammen als ein Testlauf, nicht als Build. Ein Lauf belegt
+einen Platz, solange seine Prozesse zusammen mindestens 5 % eines Kerns brauchen — auch ohne
+Anfrage (Build in der IDE, Tests von Hand) und nach Ablauf seiner Zusage. Liegengebliebene,
+untätige Prozesse zählen nicht; arbeitende ohne lebenden Elternprozess zählen nach ihrem eigenen
+Muster. Ein neuer Lauf erscheint mit der ersten Messung nach seinem Start (bis 10 s), bis dahin
+hält ihn die Zusage. Passen auf einen Prozess Muster mehrerer Arten, gilt das längste.
 Eine Zusage endet mit `release`, ohne Herzschlag nach `heartbeat_seconds` oder, wenn sie an eine
-`pid` gebunden ist, mit dem Ende dieses Prozesses (Absturz eingeschlossen).
+`pid` gebunden ist, mit dem Ende dieses Prozesses (Absturz eingeschlossen). Wer weder Herzschlag
+noch PID liefern kann (etwa ein Hook), lässt die Zusage nach `heartbeat_seconds` verfallen; danach
+hält die Messung den Platz.
 
 **Anfragen:** Als MCP-Werkzeug (Sessions in claude-tui), auf der Kommandozeile oder per HTTP:
 

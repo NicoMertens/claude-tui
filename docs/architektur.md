@@ -61,8 +61,8 @@ ratatui 0.29 (exakt 0.2.0) ausschließt — daher ratatui 0.30.
 | `remote/files.rs` | Dateien in Teilstücken von 256 KiB: Pfade der Gegenseite auf den Arbeitsordner beschränken, in eine Teil-Datei schreiben und erst nach Prüfung von Größe und SHA-256 umbenennen; Ordnerabgleich (Liste, Ausschlüsse, Vergleich, Ziel mit Ergebnis) |
 | `remote/progress.rs` | Fortschritt einer Übertragung: Zähler für Dateien und Bytes, Text mit Tempo und Restzeit für Statusleiste und `poll` |
 | `dispatch/config.rs` | `dispatch.json`: Port, Pools, Arten von Läufen (Pool, Erkennungsmuster, Schwellen), Clients, Fristen |
-| `dispatch/broker.rs` | Entscheidung lokal / Client / warten, Zusagen mit Ablauf (Herzschlag oder PID), Warteschlange je Pool, Status |
-| `dispatch/load.rs` | Lastmessung alle 10 s: Prozesse mit CPU-Zeit und Kommandozeile (Windows: ein dauerhaftes PowerShell, sonst `ps`), Anteil je Prozess und Gesamtauslastung |
+| `dispatch/broker.rs` | Entscheidung lokal / Client / warten, Zusagen mit Ablauf (Herzschlag oder PID), gemessene Läufe je Wurzelprozess, Warteschlange je Pool, Status |
+| `dispatch/load.rs` | Lastmessung alle 10 s: Prozesse mit Eltern-PID, CPU-Zeit und Kommandozeile (Windows: ein dauerhaftes PowerShell, sonst `ps`), Anteil je Prozess und Gesamtauslastung |
 | `dispatch/server.rs` | Dispatcher in der App: HTTP auf festem Port (über `hook_server::serve`), liest `dispatch.json` bei Änderung neu, bekommt die Clients von `app/remote.rs` |
 | `dispatch/client.rs` | `claude-tui dispatch …` und die MCP-Werkzeuge `dispatch_*`: Anfrage, Warten mit Ticket, Rückfall „lokal“ ohne Dispatcher |
 | `remote/api.rs` | Brücke vom HTTP-Thread zur App: Aufruf in einen Kanal, Antwort abwarten (höchstens 60 s) |
@@ -354,17 +354,22 @@ Bedienung und `dispatch.json` siehe [Bedienung](bedienung.md#dispatcher-für-bui
   schickt so etwas an eine fremde Adresse nur nach einer CORS-Vorabfrage, die nie beantwortet wird.
   Ein Token gibt es nicht: Auch Prozesse außerhalb von claude-tui sollen fragen können, und mehr als
   Plätze belegen kann eine Anfrage nicht.
-- **Zählen:** Je Art im Pool zählt `max(Zusagen, 1 falls gemessen tätig)`. Die Messung erkennt so
-  Läufe ohne Anfrage, zählt einen angefragten Lauf aber nicht doppelt. „Tätig“ heißt mindestens 5 %
+- **Zählen:** Je Art im Pool zählt `max(Zusagen, gemessene Läufe)`. Ein gemessener Lauf ist der
+  oberste Prozess der Elternkette (höchstens 64 Schritte), auf den ein `watch`-Muster passt, samt
+  allen Prozessen darunter; die Art der Wurzel gilt für alle. So zählen Build-Knoten in der
+  Build-Phase von `dotnet test` zum Testlauf, und die Knoten eines Laufs ergeben einen Lauf, nicht
+  viele. Hooks können weder Herzschlag noch PID liefern; ihre Zusagen verfallen, und die Messung
+  muss jeden Lauf einzeln tragen. „Tätig“ heißt: die Prozesse des Laufs zusammen mindestens 5 %
   eines Kerns seit der letzten Messung; untätige, wiederverwendbare Build-Knoten zählen nicht.
-  Messungen älter als 60 s gelten nicht.
+  Lebt der Elternprozess nicht mehr (abgekoppelte Knoten bei `nodeReuse`), endet die Kette dort.
+  Eine wiedervergebene Eltern-PID wird nicht erkannt. Messungen älter als 60 s gelten nicht.
 - **Ablauf:** Eine Zusage mit `pid` lebt, solange die Messung den Prozess sieht (erst ab einer
   Messung nach der Zusage); ohne `pid` oder ohne frische Messung bis `heartbeat_seconds` nach dem
   letzten Herzschlag. Wartende verlieren ihren Platz nach derselben Frist ohne erneute Anfrage.
 - **Messung unter Windows:** `tasklist` liefert keine CPU-Zeiten, und jeder Start von PowerShell
   kostet dort über 2 s. Deshalb läuft ein PowerShell dauerhaft (`-EncodedCommand`, über stdin liest
-  es mehrzeilige Blöcke unzuverlässig), schreibt alle 10 s `PID, Ticks, Name, Kommandozeile` und
-  holt Kommandozeilen per CIM nur für neue Prozesse (rund 0,1 s CPU je Messung). Es beendet sich,
+  es mehrzeilige Blöcke unzuverlässig), schreibt alle 10 s `PID, Eltern-PID, Ticks, Name, Kommandozeile` und
+  holt Eltern-PID und Kommandozeile per CIM nur für neue Prozesse (rund 0,1 s CPU je Messung). Es beendet sich,
   sobald die PID von claude-tui verschwindet.
 - **Rückfall:** `claude-tui dispatch` und die MCP-Werkzeuge antworten ohne Dispatcher `local` mit
   `fallback: true`. Hooks sollten direkt `curl` nehmen statt der Kommandozeile: auf Rechnern, deren

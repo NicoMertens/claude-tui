@@ -23,6 +23,8 @@ pub const INTERVAL: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sample {
     pub pid: u32,
+    /// Elternprozess; 0, wenn unbekannt.
+    pub ppid: u32,
     pub cpu: f64,
     pub name: String,
     pub cmd: String,
@@ -80,6 +82,7 @@ impl Meter {
                 };
                 Proc {
                     pid: s.pid,
+                    ppid: s.ppid,
                     name: s.name.clone(),
                     cmd: s.cmd.clone(),
                     share,
@@ -105,13 +108,15 @@ fn powershell_program() -> PathBuf {
         .join("powershell.exe")
 }
 
-/// Je Messung eine Zeile `PID<Tab>Ticks<Tab>Name<Tab>Kommandozeile` je Prozess, dann `.`.
+/// Je Messung eine Zeile `PID<Tab>Eltern-PID<Tab>Ticks<Tab>Name<Tab>Kommandozeile` je Prozess,
+/// dann `.`. Eltern-PID und Kommandozeile stehen fest, sie kommen nur für neue Prozesse per CIM.
 /// Ticks sind 100 ns.
 fn script(parent: u32, interval: u64) -> String {
     format!(
         r#"$ErrorActionPreference='SilentlyContinue'
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
 $cmd=@{{}}
+$par=@{{}}
 while($true){{
   if(-not (Get-Process -Id {parent})){{ exit }}
   $ps=Get-Process
@@ -119,17 +124,17 @@ while($true){{
   if($new.Count -gt 0){{
     if($new.Count -gt 40){{ $q=Get-CimInstance Win32_Process }}
     else{{ $q=Get-CimInstance Win32_Process -Filter (($new | ForEach-Object {{ "ProcessId=$_" }}) -join ' OR ') }}
-    foreach($c in $q){{ $cmd[[int]$c.ProcessId]=[string]$c.CommandLine }}
-    foreach($i in $new){{ if(-not $cmd.ContainsKey($i)){{ $cmd[$i]='' }} }}
+    foreach($c in $q){{ $cmd[[int]$c.ProcessId]=[string]$c.CommandLine; $par[[int]$c.ProcessId]=[int]$c.ParentProcessId }}
+    foreach($i in $new){{ if(-not $cmd.ContainsKey($i)){{ $cmd[$i]=''; $par[$i]=0 }} }}
   }}
   $live=@{{}}
   $sb=New-Object System.Text.StringBuilder
   foreach($p in $ps){{
     $live[$p.Id]=1
-    $line=[string]$p.Id+"`t"+[string]$p.TotalProcessorTime.Ticks+"`t"+$p.ProcessName+"`t"+($cmd[$p.Id] -replace '[\t\r\n]',' ')
+    $line=[string]$p.Id+"`t"+[string]$par[$p.Id]+"`t"+[string]$p.TotalProcessorTime.Ticks+"`t"+$p.ProcessName+"`t"+($cmd[$p.Id] -replace '[\t\r\n]',' ')
     [void]$sb.AppendLine($line)
   }}
-  foreach($k in @($cmd.Keys)){{ if(-not $live.ContainsKey($k)){{ $cmd.Remove($k) }} }}
+  foreach($k in @($cmd.Keys)){{ if(-not $live.ContainsKey($k)){{ $cmd.Remove($k); $par.Remove($k) }} }}
   [void]$sb.AppendLine('.')
   [Console]::Out.Write($sb.ToString())
   [Console]::Out.Flush()
@@ -190,13 +195,15 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 fn parse_windows_line(line: &str) -> Option<Sample> {
-    let mut parts = line.splitn(4, '\t');
+    let mut parts = line.splitn(5, '\t');
     let pid = parts.next()?.trim().parse().ok()?;
+    let ppid = parts.next()?.trim().parse().unwrap_or(0);
     let ticks: f64 = parts.next()?.trim().parse().unwrap_or(0.0);
     let name = parts.next()?.to_string();
     let cmd = parts.next().unwrap_or_default().to_string();
     Some(Sample {
         pid,
+        ppid,
         cpu: ticks / 10_000_000.0,
         name,
         cmd,
@@ -205,7 +212,7 @@ fn parse_windows_line(line: &str) -> Option<Sample> {
 
 fn run_ps() -> Option<Vec<Sample>> {
     let output = Command::new("ps")
-        .args(["-A", "-o", "pid=,time=,args="])
+        .args(["-A", "-o", "pid=,ppid=,time=,args="])
         .output()
         .ok()
         .filter(|o| o.status.success())?;
@@ -217,16 +224,18 @@ fn run_ps() -> Option<Vec<Sample>> {
     )
 }
 
-/// `  123 01:02:03 /usr/bin/prog args` (Linux: `[TT-]HH:MM:SS`, macOS: `M:SS.hh`).
+/// `  123     1 01:02:03 /usr/bin/prog args` (Linux: `[TT-]HH:MM:SS`, macOS: `M:SS.hh`).
 fn parse_ps_line(line: &str) -> Option<Sample> {
     let mut parts = line.split_whitespace();
     let pid = parts.next()?.parse().ok()?;
+    let ppid = parts.next()?.parse().ok()?;
     let cpu = parse_cpu_time(parts.next()?)?;
     let cmd = parts.collect::<Vec<_>>().join(" ");
     let program = cmd.split_whitespace().next().unwrap_or_default();
     let name = program.rsplit('/').next().unwrap_or(program).to_string();
     Some(Sample {
         pid,
+        ppid,
         cpu,
         name,
         cmd,
@@ -261,18 +270,19 @@ mod tests {
     #[test]
     fn lines_are_parsed() {
         let sample =
-            parse_windows_line("4711\t25000000\tdotnet\tdotnet.exe MSBuild.dll /nodemode:1")
+            parse_windows_line("4711\t800\t25000000\tdotnet\tdotnet.exe MSBuild.dll /nodemode:1")
                 .expect("Zeile");
         assert_eq!(sample.pid, 4711);
+        assert_eq!(sample.ppid, 800);
         assert!((sample.cpu - 2.5).abs() < 1e-9);
         assert_eq!(sample.name, "dotnet");
         assert!(sample.cmd.contains("MSBuild.dll"));
         // Ohne Zugriff auf die CPU-Zeit bleibt sie leer.
         assert_eq!(
-            parse_windows_line("4\t\tSystem\t").map(|s| s.cpu),
+            parse_windows_line("4\t0\t\tSystem\t").map(|s| s.cpu),
             Some(0.0)
         );
-        let ps = parse_ps_line("  99 1-00:01:02 /usr/bin/dotnet test x").expect("ps");
+        let ps = parse_ps_line("  99     1 1-00:01:02 /usr/bin/dotnet test x").expect("ps");
         assert_eq!(ps.pid, 99);
         assert!((ps.cpu - 86_462.0).abs() < 1e-9);
         assert_eq!(ps.name, "dotnet");
@@ -285,6 +295,7 @@ mod tests {
         let now = Instant::now();
         let sample = |pid, cpu| Sample {
             pid,
+            ppid: 0,
             cpu,
             name: "p".into(),
             cmd: String::new(),

@@ -6,6 +6,8 @@ jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als
 
 ## 1.24.0
 
+- Dispatcher: Die Lastmessung zählt jeden laufenden Build- oder Testlauf einzeln (je oberstem Prozess) und ordnet Kindprozesse über die Elternkette zu — Build-Knoten in der Build-Phase von `dotnet test` belegen den Platz des Testlaufs, nicht eines Builds.
+
 ## 1.23.0
 
 - Dispatcher für Build- und Testläufe: Sessions fragen vor einem Lauf an (MCP-Werkzeug `dispatch_request`, `claude-tui dispatch` oder HTTP) und bekommen „lokal“, „auf Rechner X“ oder „warten“; Grenzen und Arten von Läufen stehen in `dispatch.json`, gemessene Last zählt mit.

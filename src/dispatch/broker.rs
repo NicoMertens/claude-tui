@@ -4,7 +4,7 @@
 //! anfragen (Build in der IDE, Tests von Hand), belegen so trotzdem ihren Platz.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet, HashMap},
     time::{Duration, Instant},
 };
 
@@ -16,6 +16,8 @@ use super::config::{Config, NodeRule};
 pub const ACTIVE_SHARE: f64 = 0.05;
 /// Ältere Messungen zählen nicht mehr.
 const LOAD_MAX_AGE: Duration = Duration::from_secs(60);
+/// Längste verfolgte Elternkette.
+const MAX_CHAIN: usize = 64;
 /// So oft soll eine wartende Anfrage wiederholt werden.
 pub const RETRY_SECONDS: u64 = 10;
 
@@ -23,9 +25,21 @@ pub const RETRY_SECONDS: u64 = 10;
 #[derive(Clone, Debug)]
 pub struct Proc {
     pub pid: u32,
+    /// Elternprozess; 0, wenn unbekannt.
+    pub ppid: u32,
     pub name: String,
     pub cmd: String,
     pub share: f64,
+}
+
+/// Ein gemessener Lauf: Wurzelprozess, Art und Summe seiner Prozesse.
+#[derive(Clone, Debug)]
+struct Run {
+    root: u32,
+    kind: String,
+    name: String,
+    procs: usize,
+    share: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -321,31 +335,73 @@ impl Broker {
         answer
     }
 
-    /// Prozesse der Art `kind`, die laut Messung gerade arbeiten.
-    fn active_of(&self, kind: &str, now: Instant) -> Vec<&Proc> {
-        let watch: Vec<String> = self
-            .config
+    /// Art eines Prozesses nach den `watch`-Mustern; passen mehrere Arten, gewinnt das längste
+    /// Muster.
+    fn own_kind(&self, proc: &Proc) -> Option<&str> {
+        let name = proc.name.to_lowercase();
+        let cmd = proc.cmd.to_lowercase();
+        self.config
             .kinds
-            .get(kind)
-            .map(|k| k.watch.iter().map(|w| w.to_lowercase()).collect())
-            .unwrap_or_default();
-        let Some(load) = self.fresh_load(now).filter(|_| !watch.is_empty()) else {
+            .iter()
+            .filter_map(|(kind, k)| {
+                k.watch
+                    .iter()
+                    .map(|w| w.to_lowercase())
+                    .filter(|w| !w.is_empty() && (name.contains(w) || cmd.contains(w)))
+                    .map(|w| w.len())
+                    .max()
+                    .map(|len| (len, kind.as_str()))
+            })
+            .max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(a.1)))
+            .map(|(_, kind)| kind)
+    }
+
+    /// Laufende Läufe laut Messung. Ein Lauf ist der oberste Prozess der Elternkette, auf den ein
+    /// `watch`-Muster passt, samt allen Prozessen darunter; seine Art gilt für alle (Build-Knoten
+    /// unter einem Testlauf zählen zum Testlauf). Er läuft, wenn einer seiner Prozesse arbeitet.
+    fn runs(&self, now: Instant) -> Vec<Run> {
+        let Some(load) = self.fresh_load(now) else {
             return Vec::new();
         };
-        load.procs
-            .iter()
-            .filter(|p| p.share >= ACTIVE_SHARE)
-            .filter(|p| {
-                let name = p.name.to_lowercase();
-                let cmd = p.cmd.to_lowercase();
-                watch.iter().any(|w| name.contains(w) || cmd.contains(w))
-            })
+        let by_pid: HashMap<u32, &Proc> = load.procs.iter().map(|p| (p.pid, p)).collect();
+        let mut runs: BTreeMap<u32, Run> = BTreeMap::new();
+        for proc in &load.procs {
+            let mut root = None;
+            let mut current = Some(proc);
+            let mut steps = 0;
+            while let Some(p) = current {
+                if let Some(kind) = self.own_kind(p) {
+                    root = Some((p, kind));
+                }
+                steps += 1;
+                // Eigene PID als Eltern (Leerlaufprozess) oder zu lange Kette: abbrechen.
+                current = by_pid
+                    .get(&p.ppid)
+                    .copied()
+                    .filter(|parent| parent.pid != p.pid && steps < MAX_CHAIN);
+            }
+            let Some((root, kind)) = root else {
+                continue;
+            };
+            let run = runs.entry(root.pid).or_insert_with(|| Run {
+                root: root.pid,
+                kind: kind.to_string(),
+                name: root.name.clone(),
+                procs: 0,
+                share: 0.0,
+            });
+            run.procs += 1;
+            run.share += proc.share;
+        }
+        runs.into_values()
+            .filter(|r| r.share >= ACTIVE_SHARE)
             .collect()
     }
 
-    /// Belegte lokale Plätze im Pool: je Art die Zusagen, mindestens aber einer, wenn Prozesse
-    /// dieser Art ohne Zusage laufen.
+    /// Belegte lokale Plätze im Pool: je Art die Zusagen oder, falls mehr, die gemessenen Läufe —
+    /// so zählen auch Läufe ohne (oder mit abgelaufener) Zusage, aber keiner doppelt.
     fn local_used(&self, pool: &str, now: Instant) -> usize {
+        let runs = self.runs(now);
         let mut kinds: BTreeSet<&str> = self
             .config
             .kinds
@@ -367,7 +423,7 @@ impl Broker {
                     .iter()
                     .filter(|l| l.kind == kind && l.target == Target::Local)
                     .count();
-                let seen = usize::from(!self.active_of(kind, now).is_empty());
+                let seen = runs.iter().filter(|r| r.kind == kind).count();
                 leased.max(seen)
             })
             .sum()
@@ -508,17 +564,26 @@ impl Broker {
                 })
             })
             .collect();
+        let runs = self.runs(now);
         let active: serde_json::Map<String, Value> = self
             .config
             .kinds
             .keys()
             .map(|k| {
-                let procs: Vec<String> = self
-                    .active_of(k, now)
+                let runs: Vec<String> = runs
                     .iter()
-                    .map(|p| format!("{} ({}, {:.0} %)", p.name, p.pid, p.share * 100.0))
+                    .filter(|r| &r.kind == k)
+                    .map(|r| {
+                        format!(
+                            "{} ({}, {} processes, {:.0} %)",
+                            r.name,
+                            r.root,
+                            r.procs,
+                            r.share * 100.0
+                        )
+                    })
                     .collect();
-                (k.clone(), json!(procs))
+                (k.clone(), json!(runs))
             })
             .collect();
         let load = self.load.as_ref().map(|l| {
@@ -559,8 +624,8 @@ mod tests {
             r#"{
               "pools": {"test": 1, "build": 2},
               "kinds": {
-                "build": {"watch": ["msbuild"]},
-                "unit": {"pool": "test", "watch": ["testhost"], "remote_from_size": 4,
+                "build": {"watch": ["msbuild", "dotnet build"]},
+                "unit": {"pool": "test", "watch": ["testhost", "dotnet test"], "remote_from_size": 4,
                          "overflow_remote": true},
                 "eros": {"pool": "test"}
               },
@@ -580,6 +645,64 @@ mod tests {
             node: None,
             remote: RemoteWish::Auto,
         }
+    }
+
+    fn proc(pid: u32, ppid: u32, name: &str, cmd: &str, share: f64) -> Proc {
+        Proc {
+            pid,
+            ppid,
+            name: name.into(),
+            cmd: cmd.into(),
+            share,
+        }
+    }
+
+    fn used(broker: &mut Broker, pool: &str, now: Instant) -> Value {
+        let status = broker.status(now);
+        let pools = status["pools"].as_array().cloned().unwrap_or_default();
+        pools
+            .into_iter()
+            .find(|p| p["pool"] == json!(pool))
+            .map(|p| p["used"].clone())
+            .unwrap_or(Value::Null)
+    }
+
+    #[test]
+    fn runs_are_counted_per_root_and_take_the_kind_of_their_root() {
+        let mut broker = Broker::new(config());
+        let now = Instant::now();
+        broker.set_load(Load {
+            at: now,
+            cpu_percent: Some(40.0),
+            procs: vec![
+                proc(10, 1, "claude", "claude --resume x", 0.0),
+                // Testlauf A in der Build-Phase: nur ein Build-Knoten arbeitet.
+                proc(20, 10, "dotnet", "dotnet test a.sln", 0.0),
+                proc(21, 20, "dotnet", "dotnet.exe MSBuild.dll /nodemode:1", 0.8),
+                // Testlauf B mit zwei Testhosts: ein Lauf.
+                proc(30, 10, "dotnet", "dotnet test b.sln", 0.0),
+                proc(31, 30, "testhost", "", 0.5),
+                proc(32, 30, "testhost", "", 0.3),
+                // Build-Knoten ohne lebenden Elternprozess: tätig zählt er als Build, untätig nicht.
+                proc(40, 999, "MSBuild", "", 0.6),
+                proc(41, 998, "MSBuild", "", 0.0),
+                // Ein Build mit Knoten.
+                proc(50, 10, "dotnet", "dotnet build c.sln", 0.0),
+                proc(51, 50, "dotnet", "dotnet.exe MSBuild.dll /nodemode:1", 0.9),
+            ],
+        });
+        assert_eq!(used(&mut broker, "test", now), json!(2));
+        assert_eq!(used(&mut broker, "build", now), json!(2));
+        let status = broker.status(now);
+        assert_eq!(
+            status["load"]["active"]["unit"].as_array().map(Vec::len),
+            Some(2)
+        );
+        // Eine Zusage für einen dieser Läufe zählt nicht doppelt.
+        assert_eq!(
+            answer(&broker.request(&ask("build", 1, "a"), now)),
+            "wait:1"
+        );
     }
 
     fn node(name: &str, online: bool, running: usize) -> NodeView {
@@ -697,6 +820,7 @@ mod tests {
         let ticket = granted["ticket"].as_str().expect("ticket").to_string();
         let proc_42 = Proc {
             pid: 42,
+            ppid: 0,
             name: "runner".into(),
             cmd: String::new(),
             share: 0.0,
@@ -721,17 +845,14 @@ mod tests {
     fn measured_load_occupies_slots_and_cpu_blocks() {
         let mut broker = Broker::new(config());
         let now = Instant::now();
-        let busy = |name: &str, share: f64| Proc {
-            pid: 1,
-            name: name.into(),
-            cmd: String::new(),
-            share,
-        };
         // Liegengebliebener Build-Knoten ohne Last zählt nicht, ein tätiger Testhost schon.
         broker.set_load(Load {
             at: now,
             cpu_percent: Some(30.0),
-            procs: vec![busy("MSBuild", 0.0), busy("testhost", 0.5)],
+            procs: vec![
+                proc(1, 0, "MSBuild", "", 0.0),
+                proc(2, 0, "testhost", "", 0.5),
+            ],
         });
         assert_eq!(answer(&broker.request(&ask("eros", 1, "a"), now)), "wait:1");
         assert_eq!(answer(&broker.request(&ask("build", 1, "b"), now)), "local");
