@@ -60,6 +60,11 @@ ratatui 0.29 (exakt 0.2.0) ausschließt — daher ratatui 0.30.
 | `remote/link.rs` | Verbindungen: Server nimmt an und fragt bei Unbekannten nach der Kopplung, Client verbindet sich mit wachsendem Abstand neu; Ping alle 20 s; Warteschlange `remote-outbox.json` für quittierte Nachrichten, Doppeltes wird verworfen |
 | `remote/files.rs` | Dateien in Teilstücken von 256 KiB: Pfade der Gegenseite auf den Arbeitsordner beschränken, in eine Teil-Datei schreiben und erst nach Prüfung von Größe und SHA-256 umbenennen; Ordnerabgleich (Liste, Ausschlüsse, Vergleich, Ziel mit Ergebnis) |
 | `remote/progress.rs` | Fortschritt einer Übertragung: Zähler für Dateien und Bytes, Text mit Tempo und Restzeit für Statusleiste und `poll` |
+| `dispatch/config.rs` | `dispatch.json`: Port, Pools, Arten von Läufen (Pool, Erkennungsmuster, Schwellen), Clients, Fristen |
+| `dispatch/broker.rs` | Entscheidung lokal / Client / warten, Zusagen mit Ablauf (Herzschlag oder PID), Warteschlange je Pool, Status |
+| `dispatch/load.rs` | Lastmessung alle 10 s: Prozesse mit CPU-Zeit und Kommandozeile (Windows: ein dauerhaftes PowerShell, sonst `ps`), Anteil je Prozess und Gesamtauslastung |
+| `dispatch/server.rs` | Dispatcher in der App: HTTP auf festem Port (über `hook_server::serve`), liest `dispatch.json` bei Änderung neu, bekommt die Clients von `app/remote.rs` |
+| `dispatch/client.rs` | `claude-tui dispatch …` und die MCP-Werkzeuge `dispatch_*`: Anfrage, Warten mit Ticket, Rückfall „lokal“ ohne Dispatcher |
 | `remote/api.rs` | Brücke vom HTTP-Thread zur App: Aufruf in einen Kanal, Antwort abwarten (höchstens 60 s) |
 | `app/remote.rs` | Remote-Zustand der App: Werkzeuge je Rolle ausführen, Sessions auf dem Client starten, Nachrichten in `remote-state.json` puffern und in die fertige Session eintippen, Sessionliste an den Server melden, Kopplungsabfrage |
 | `remotepick.rs` | Dialog `Ctrl+A l` in Ansichten: Rolle wählen, Details (Port bzw. Server und Port), bei laufender Verbindung Status mit Beenden, Neu-Einrichten und Entfernen gekoppelter Rechner |
@@ -334,6 +339,37 @@ an unbekannten Nachrichten scheitert.
 Unter Windows gelten Lese- und Schreibgrenzen eines Sockets nur für das Handle, an dem sie gesetzt
 werden, nicht für dessen Klone — Leser und Schreiber setzen ihre Grenzen deshalb selbst
 (`Reader::set_timeout`, `Writer::set_timeout`).
+
+## Dispatcher
+
+Bedienung und `dispatch.json` siehe [Bedienung](bedienung.md#dispatcher-für-build--und-testläufe).
+
+- **Ort:** Der Dispatcher lebt in der App, weil nur sie die Clients kennt (online, Sessions,
+  Auftraggeber). Er lauscht auf einem festen Port, damit Hooks und Skripte ihn ohne
+  Konfigurationsdatei mit Token finden; den Port kann nur eine claude-tui je Rechner belegen, die
+  anderen versuchen es alle 30 s erneut. Der Zustand (`Broker`) liegt hinter einem `Mutex` und
+  wird direkt in den HTTP-Threads beantwortet; die Hauptschleife meldet nur die Clients
+  (`report_dispatch_nodes`, bei Änderung, sonst alle 5 s).
+- **Schutz:** nur `127.0.0.1`, nur `POST` mit `Content-Type: application/json` — ein Browser
+  schickt so etwas an eine fremde Adresse nur nach einer CORS-Vorabfrage, die nie beantwortet wird.
+  Ein Token gibt es nicht: Auch Prozesse außerhalb von claude-tui sollen fragen können, und mehr als
+  Plätze belegen kann eine Anfrage nicht.
+- **Zählen:** Je Art im Pool zählt `max(Zusagen, 1 falls gemessen tätig)`. Die Messung erkennt so
+  Läufe ohne Anfrage, zählt einen angefragten Lauf aber nicht doppelt. „Tätig“ heißt mindestens 5 %
+  eines Kerns seit der letzten Messung; untätige, wiederverwendbare Build-Knoten zählen nicht.
+  Messungen älter als 60 s gelten nicht.
+- **Ablauf:** Eine Zusage mit `pid` lebt, solange die Messung den Prozess sieht (erst ab einer
+  Messung nach der Zusage); ohne `pid` oder ohne frische Messung bis `heartbeat_seconds` nach dem
+  letzten Herzschlag. Wartende verlieren ihren Platz nach derselben Frist ohne erneute Anfrage.
+- **Messung unter Windows:** `tasklist` liefert keine CPU-Zeiten, und jeder Start von PowerShell
+  kostet dort über 2 s. Deshalb läuft ein PowerShell dauerhaft (`-EncodedCommand`, über stdin liest
+  es mehrzeilige Blöcke unzuverlässig), schreibt alle 10 s `PID, Ticks, Name, Kommandozeile` und
+  holt Kommandozeilen per CIM nur für neue Prozesse (rund 0,1 s CPU je Messung). Es beendet sich,
+  sobald die PID von claude-tui verschwindet.
+- **Rückfall:** `claude-tui dispatch` und die MCP-Werkzeuge antworten ohne Dispatcher `local` mit
+  `fallback: true`. Hooks sollten direkt `curl` nehmen statt der Kommandozeile: auf Rechnern, deren
+  Virenscanner jede `claude-tui.exe` beim Start prüft, kostet jeder Aufruf Sekunden (siehe
+  [Hooks](#hooks)).
 
 ## Grenzen / nächste Schritte
 

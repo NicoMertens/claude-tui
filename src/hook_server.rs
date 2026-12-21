@@ -49,10 +49,26 @@ pub fn start() -> Option<String> {
     let port = listener.local_addr().ok()?.port();
     let token = uuid::Uuid::new_v4().simple().to_string();
     let url = format!("http://127.0.0.1:{port}/hook/{token}");
-    let paths: Arc<[String; 2]> = Arc::new([format!("/hook/{token}"), format!("/api/{token}")]);
+    let paths = vec![format!("/hook/{token}"), format!("/api/{token}")];
+    serve(listener, "hook-server", paths, handle).ok()?;
+    trace::mark(format_args!("hook server on port {port}"));
+    Some(url)
+}
+
+/// Nimmt im Hintergrund Verbindungen an und reicht jede gelesene Anfrage (Pfad aus `paths`) mit dem
+/// Schreib-Ende der Verbindung an `handler` — je Verbindung in einem eigenen Thread, höchstens
+/// [`MAX_CONNECTIONS`] zugleich.
+pub fn serve(
+    listener: TcpListener,
+    name: &str,
+    paths: Vec<String>,
+    handler: fn(Result<Request, Reject>, &mut TcpStream),
+) -> std::io::Result<()> {
+    let paths: Arc<[String]> = paths.into();
     let active = Arc::new(AtomicUsize::new(0));
+    let request_name = format!("{name}-request");
     thread::Builder::new()
-        .name("hook-server".into())
+        .name(name.to_string())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
                 // Über der Grenze fällt die Verbindung mit `stream`, ohne eigenen Thread.
@@ -62,16 +78,35 @@ pub fn start() -> Option<String> {
                 let paths = Arc::clone(&paths);
                 // Scheitert der Start, fällt die Closure samt `slot` — der Zähler stimmt weiter.
                 let _ = thread::Builder::new()
-                    .name("hook-request".into())
+                    .name(request_name.clone())
                     .spawn(move || {
                         let _slot = slot;
-                        handle(stream, &paths);
+                        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+                        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+                        let Ok(mut writer) = stream.try_clone() else {
+                            return;
+                        };
+                        let reader = Deadline {
+                            inner: stream,
+                            until: Instant::now() + REQUEST_DEADLINE,
+                        };
+                        handler(read_request(BufReader::new(reader), &paths), &mut writer);
                     });
             }
-        })
-        .ok()?;
-    trace::mark(format_args!("hook server on port {port}"));
-    Some(url)
+        })?;
+    Ok(())
+}
+
+/// Schreibt eine Antwort mit JSON-Body.
+pub fn respond_json(writer: &mut TcpStream, status: &str, body: &Value) {
+    let body = body.to_string();
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = writer.write_all(response.as_bytes());
+    let _ = writer.flush();
 }
 
 /// Belegter Verbindungsplatz; wird beim Fallenlassen frei.
@@ -94,27 +129,10 @@ impl Drop for Slot {
 /// Pfad der lokalen Schnittstelle für den MCP-Server (siehe `remote::api`).
 const API_ROUTE: usize = 1;
 
-fn handle(stream: TcpStream, paths: &[String; 2]) {
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    let Ok(mut writer) = stream.try_clone() else {
-        return;
-    };
-    let reader = Deadline {
-        inner: stream,
-        until: Instant::now() + REQUEST_DEADLINE,
-    };
-    let request = read_request(BufReader::new(reader), paths);
+fn handle(request: Result<Request, Reject>, writer: &mut TcpStream) {
     if let Some(request) = request.as_ref().ok().filter(|r| r.route == API_ROUTE) {
         let answer = remote::api::dispatch(request.session.clone(), &request.body);
-        let body = answer.to_string();
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-             Connection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = writer.write_all(response.as_bytes());
-        let _ = writer.flush();
+        respond_json(writer, "200 OK", &answer);
         return;
     }
     let status = match request {
@@ -168,15 +186,18 @@ impl<R: Read> Read for Deadline<R> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Request {
+pub struct Request {
     /// Index des Pfads in der Liste der erwarteten Pfade.
-    route: usize,
-    session: Option<String>,
-    body: Vec<u8>,
+    pub route: usize,
+    pub session: Option<String>,
+    /// `Content-Type: application/json` angegeben. Ein Browser schickt das an fremde Adressen nur
+    /// nach einer Vorabfrage (CORS), die hier nie beantwortet wird.
+    pub json: bool,
+    pub body: Vec<u8>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Reject {
+pub enum Reject {
     /// Falscher Pfad (Token) oder falsche Methode — der Body wird gar nicht erst gelesen.
     NotFound,
     BadRequest,
@@ -197,6 +218,7 @@ fn read_request(mut reader: impl BufRead, expected_paths: &[String]) -> Result<R
     let mut length = None;
     let mut chunked = false;
     let mut session = None;
+    let mut json = false;
     for _ in 0..=MAX_HEADERS {
         let line = read_line(&mut reader)?;
         if line.is_empty() {
@@ -208,6 +230,7 @@ fn read_request(mut reader: impl BufRead, expected_paths: &[String]) -> Result<R
             return Ok(Request {
                 route,
                 session,
+                json,
                 body,
             });
         }
@@ -217,6 +240,11 @@ fn read_request(mut reader: impl BufRead, expected_paths: &[String]) -> Result<R
             length = Some(value.parse::<usize>().map_err(|_| Reject::BadRequest)?);
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             chunked = value.eq_ignore_ascii_case("chunked");
+        } else if name.eq_ignore_ascii_case("content-type") {
+            json = value
+                .split(';')
+                .next()
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"));
         } else if name.eq_ignore_ascii_case(SESSION_HEADER) && !value.is_empty() {
             session = Some(value.to_string());
         }
@@ -296,6 +324,7 @@ mod tests {
         assert_eq!(request.session.as_deref(), Some("s-1"));
         assert_eq!(request.body, b"{}");
         assert_eq!(request.route, 0);
+        assert!(request.json);
         let api = b"POST /api/abc HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}";
         assert_eq!(read_request(&api[..], &paths()).expect("API").route, 1);
     }

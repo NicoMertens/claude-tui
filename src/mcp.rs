@@ -21,7 +21,7 @@ use std::{
 
 use serde_json::{json, Value};
 
-use crate::{hook_server::SESSION_HEADER, hooks::SESSION_ENV};
+use crate::{dispatch, hook_server::SESSION_HEADER, hooks::SESSION_ENV};
 
 pub const API_ENV: &str = "CLAUDE_TUI_API";
 /// So lange wartet eine Anfrage `wait_message` bei claude-tui höchstens.
@@ -86,10 +86,12 @@ pub fn run() {
                 respond(&out, &id, json!({}));
             }
             ("tools/list", Some(id)) => {
-                let tools = call("tools", &json!({}))
+                let mut tools: Vec<Value> = call("tools", &json!({}))
                     .get("tools")
+                    .and_then(Value::as_array)
                     .cloned()
-                    .unwrap_or_else(|| json!([]));
+                    .unwrap_or_default();
+                tools.extend(dispatch::client::tools());
                 respond(&out, &id, json!({ "tools": tools }));
             }
             ("tools/call", Some(id)) => {
@@ -196,7 +198,14 @@ fn call_tool(params: &Value, out: &Out, cancelled: &AtomicBool) -> (Value, Optio
             );
         }
     };
-    let answer = if name == "wait_message" {
+    let started = Instant::now();
+    let dispatched = dispatch::client::mcp_call(&name, &args, |_| {
+        progress(started.elapsed().as_secs(), Some("waiting for a free slot"));
+        !cancelled.load(Ordering::SeqCst)
+    });
+    let answer = if let Some(answer) = dispatched {
+        answer
+    } else if name == "wait_message" {
         wait_message(&args, cancelled, progress)
     } else {
         let started = Instant::now();

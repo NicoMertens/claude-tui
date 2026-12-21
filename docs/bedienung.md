@@ -632,6 +632,86 @@ beide aktualisieren; sonst nennt die Statusleiste des Clients beide Versionen.
 wenn sie 14 Tage nicht mehr geändert wurden (`keep_days`, 0 = nie); der Server vergisst Clients,
 die 30 Tage nicht verbunden waren (`forget_after_days`, 0 = nie) — beides in `remote.json`.
 
+### Dispatcher für Build- und Testläufe
+
+Arbeiten mehrere Sessions auf einem Rechner, bauen und testen sie leicht gleichzeitig und legen ihn
+lahm. Der Dispatcher verteilt solche Läufe: Eine Session fragt vor dem Lauf an und bekommt
+`local` (hier laufen lassen), `remote:<Rechner>` (auf diesem Client, siehe
+[Andere Rechner](#andere-rechner-remote)) oder `wait:<Platz>` (warten und später erneut fragen).
+claude-tui kennt dabei keine Projekte: Welche Arten von Läufen es gibt und wie viele davon lokal
+zugleich laufen dürfen, legt `dispatch.json` im Konfigurationsordner fest. Ohne diese Datei ist der
+Dispatcher aus.
+
+```json
+{
+  "port": 47611,
+  "pools": { "test": 1, "build": 2 },
+  "kinds": {
+    "build": { "watch": ["MSBuild.dll", "MSBuild.exe"] },
+    "unit":  { "pool": "test", "watch": ["testhost", "vstest.console"],
+               "remote_from_size": 4, "overflow_remote": true },
+    "e2e":   { "pool": "test", "watch": ["e2e-runner"], "remote_from_size": 1 }
+  },
+  "nodes": [ { "name": "build-pc" }, { "name": "laptop", "on_request": true } ]
+}
+```
+
+| Schlüssel | Bedeutung (Vorgabe) |
+|---|---|
+| `port` | fester Port auf `127.0.0.1` (47611); gilt nach einem Neustart von claude-tui |
+| `pools` | lokale Läufe zugleich je Pool; ein Pool ohne Eintrag erlaubt 1 |
+| `kinds.<Art>.pool` | Pool der Art (ihr eigener Name) — Arten im selben Pool teilen sich die Grenze |
+| `kinds.<Art>.watch` | Textstücke in Prozessname oder Kommandozeile, an denen die Lastmessung Läufe dieser Art erkennt |
+| `kinds.<Art>.remote_from_size` | ab dieser Größe lieber auf einem Client (nie) |
+| `kinds.<Art>.overflow_remote` | ist lokal kein Platz, auf einen Client ausweichen statt zu warten (`false`) |
+| `nodes` | Clients für Läufe, in der Reihenfolge der Bevorzugung; `on_request`: nur, wenn die Anfrage ihn nennt; je Client `max_runs`, `max_sessions` |
+| `node_max_runs` / `node_max_sessions` | Vorgaben je Client: Läufe (2) und Sessions (4, höchstens so viele, wie der Client selbst annimmt) |
+| `heartbeat_seconds` | ohne Herzschlag wird eine Zusage nach so vielen Sekunden frei (120) |
+| `max_lease_hours` | Obergrenze jeder Zusage (12) |
+| `cpu_busy_percent` | ab dieser Gesamtauslastung startet lokal nichts Neues (85; 0 = aus) |
+
+Änderungen an der Datei gelten bei der nächsten Anfrage, außer `port`. Von mehreren claude-tui auf
+einem Rechner führt die erste den Dispatcher; endet sie, übernimmt binnen 30 s eine andere.
+
+**Entscheidung:** Ist die Anfrage groß genug (`remote_from_size`), nennt sie einen Client (`node`)
+oder wünscht sie es (`remote: "prefer"`), geht sie an den ersten passenden Client: verbunden, unter
+seiner Grenze für Läufe und mit Platz für eine Session — außer die anfragende Session hat dort schon
+eine. Sonst lokal, wenn im Pool ein Platz frei ist, niemand davor wartet und die CPU nicht voll ist.
+Sonst ausweichen (`overflow_remote`) oder warten. Wartende behalten ihren Platz, solange sie mit
+ihrem Ticket wenigstens alle `heartbeat_seconds` erneut fragen.
+
+**Was zählt:** Zusagen und gemessene Last. Alle 10 s misst claude-tui die Prozesse (unter Windows
+mit einem dauerhaft laufenden PowerShell, sonst mit `ps`). Arbeitet ein Prozess einer Art
+(`watch`, mindestens 5 % eines Kerns), belegt die Art mindestens einen Platz, auch ohne Anfrage —
+etwa ein Build in der IDE oder Tests von Hand. Liegengebliebene, untätige Prozesse zählen nicht.
+Eine Zusage endet mit `release`, ohne Herzschlag nach `heartbeat_seconds` oder, wenn sie an eine
+`pid` gebunden ist, mit dem Ende dieses Prozesses (Absturz eingeschlossen).
+
+**Anfragen:** Als MCP-Werkzeug (Sessions in claude-tui), auf der Kommandozeile oder per HTTP:
+
+| MCP-Werkzeug | Kommandozeile | HTTP (`POST`, JSON) |
+|---|---|---|
+| `dispatch_request` (`kind`, `size`, `pid`, `node`, `remote`, `ticket`, `wait_seconds`) | `claude-tui dispatch request --kind unit --size 5 [--wait 600]` | `/dispatch/request` |
+| `dispatch_heartbeat` (`ticket`) | `claude-tui dispatch heartbeat --ticket T` | `/dispatch/heartbeat` |
+| `dispatch_release` (`ticket`) | `claude-tui dispatch release --ticket T` | `/dispatch/release` |
+| `dispatch_status` | `claude-tui dispatch status` | `/dispatch/status` |
+
+Die MCP-Werkzeuge gibt es nur, wenn `dispatch.json` existiert. Die Session ist `session` im JSON
+bzw. `--session`, sonst `CLAUDE_TUI_SESSION`. HTTP geht an `http://127.0.0.1:<port>` und braucht
+`Content-Type: application/json` (so kann keine Webseite im Browser Anfragen unterschieben), z. B.
+aus einem Hook:
+
+```
+curl -s -H "Content-Type: application/json" -d "{\"kind\":\"unit\",\"size\":5}" http://127.0.0.1:47611/dispatch/request
+```
+
+Antwort (eine Zeile JSON): `answer` (`local`, `remote:<Rechner>` oder `wait:<Platz>`), `decision`,
+`ticket`, `reason`, bei einer Zusage `heartbeat_seconds`, bei `remote` `node`, beim Warten
+`position` und `retry_seconds`. **Ist der Dispatcher nicht erreichbar, blockiert nichts:**
+Kommandozeile und MCP-Werkzeug antworten `local` mit `"fallback": true`, `"priority":
+"below_normal"` und `"max_local_runs": 1` — dann lokal mit niedriger Priorität und höchstens einem
+Lauf. Wer HTTP direkt nutzt, behandelt einen Verbindungsfehler genauso.
+
 ## Maus
 
 Das **Mausrad** über einem Fenster scrollt dessen Verlauf (3 Zeilen je Raste, bis zu 10 000 Zeilen;

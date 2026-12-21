@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 
 use super::{App, Launch};
 use crate::{
+    dispatch::{self, broker::NodeView},
     list::{self, Group},
     menu::Menu,
     paths,
@@ -47,6 +48,8 @@ use crate::{
 };
 
 const STATE_FILE: &str = "remote-state.json";
+/// So oft bekommt der Dispatcher die Rechner auch ohne Änderung.
+const DISPATCH_NODES_INTERVAL: Duration = Duration::from_secs(5);
 /// So lange nach der letzten Eingabe des Nutzers gibt claude-tui nichts in eine Session ein.
 const QUIET: Duration = Duration::from_secs(3);
 /// Abstand zwischen eingefügtem Text und Enter.
@@ -220,6 +223,8 @@ pub struct RemoteState {
     last_cleanup: Option<Instant>,
     /// Fehler beim Starten der Rolle (Port belegt …).
     pub error: Option<String>,
+    /// Zuletzt dem Dispatcher gemeldete Rechner und wann.
+    dispatch_nodes: Option<(Vec<NodeView>, Instant)>,
 }
 
 impl RemoteState {
@@ -255,6 +260,7 @@ impl RemoteState {
             last_cleanup: None,
             last_sessions: None,
             error: None,
+            dispatch_nodes: None,
         }
     }
 
@@ -730,6 +736,7 @@ impl App {
         changed |= self.tick_meters();
         changed |= self.deliver_inbox();
         self.report_sessions();
+        self.report_dispatch_nodes();
         self.cleanup_remote();
         if self.menu.is_none() && self.remote_picker.is_none() {
             if let Some((peer, name, code)) = self.remote.pairing.pop_front() {
@@ -2695,6 +2702,39 @@ impl App {
     }
 
     /// Zeile je Rechner bzw. Zustand für die Sessionliste.
+    /// Meldet dem Dispatcher (falls er in dieser claude-tui läuft) die Rechner, bei Änderung und
+    /// sonst alle paar Sekunden.
+    fn report_dispatch_nodes(&mut self) {
+        if !dispatch::server::is_hosted() {
+            return;
+        }
+        let nodes: Vec<NodeView> = self
+            .remote
+            .nodes
+            .values()
+            .map(|n| {
+                let running: Vec<&RemoteSession> =
+                    n.sessions.iter().filter(|s| s.status != "exited").collect();
+                NodeView {
+                    name: n.name.clone(),
+                    online: n.online,
+                    running: running.len(),
+                    max_sessions: n.info.as_ref().map(|i| i.max_sessions),
+                    origins: running.iter().filter_map(|s| s.origin.clone()).collect(),
+                }
+            })
+            .collect();
+        let due = self
+            .remote
+            .dispatch_nodes
+            .as_ref()
+            .is_none_or(|(last, at)| *last != nodes || at.elapsed() >= DISPATCH_NODES_INTERVAL);
+        if due {
+            dispatch::server::set_nodes(nodes.clone());
+            self.remote.dispatch_nodes = Some((nodes, Instant::now()));
+        }
+    }
+
     pub fn remote_nodes(&self) -> Vec<(String, bool, usize)> {
         self.remote
             .nodes

@@ -74,6 +74,9 @@ Details zu allem stehen in der [Bedienung](docs/bedienung.md).
 - Auf dem Server stehen die Clients mit ihren Sessions in der Liste (`online` grün, offline ohne
   Sessions); `Entf` löscht eine Remote-Session, auch eine am Client selbst gestartete. `⇆` markiert über das Netz gestartete Sessions,
   die Statusleiste nennt ihren Auftraggeber.
+- **Dispatcher für Build- und Testläufe:** Sessions fragen vor einem Lauf an und bekommen
+  „lokal“, „auf Rechner X“ oder „warten“ — nach Grenzen aus `dispatch.json` und der gemessenen
+  Last, auch von Läufen, die nicht fragen. Per MCP-Werkzeug, Kommandozeile oder HTTP (für Hooks).
 - **Fortschritt** großer Übertragungen (Dateien, Bytes, Tempo, Restzeit) in der Statusleiste und
   für Claude. Alte Remote-Sessions und lange offline gebliebene Clients werden aufgeräumt.
 

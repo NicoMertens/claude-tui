@@ -2,6 +2,7 @@ mod app;
 mod claude_store;
 mod closed;
 mod dirpick;
+mod dispatch;
 mod external;
 mod filesync;
 mod grouppick;
@@ -63,6 +64,7 @@ Usage:
   claude-tui install     copy claude-tui to a fixed place and add it to your PATH
   claude-tui uninstall   remove it again (settings are kept)
   claude-tui update      install the newest release from GitHub
+  claude-tui dispatch    ask the run dispatcher (see claude-tui dispatch --help)
   claude-tui --version
 
 Set CLAUDE_TUI_NO_UPDATE_CHECK=1 to skip the daily update check on start.
@@ -86,6 +88,10 @@ fn main() -> Result<()> {
         Some("hook") => {
             hooks::run_cli(std::env::args().nth(2).as_deref());
             return Ok(());
+        }
+        Some("dispatch") => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            std::process::exit(dispatch::client::run_cli(&args));
         }
         Some("mcp") => {
             mcp::run();

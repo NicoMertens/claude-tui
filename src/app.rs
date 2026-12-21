@@ -350,6 +350,9 @@ impl App {
         if let Some(error) = &app.remote.error {
             app.notice = Some(error.clone());
         }
+        if let Err(error) = crate::dispatch::server::start() {
+            app.notice = Some(error);
+        }
         app.rebuild_list();
         trace::mark("app: ready");
         Ok(app)
