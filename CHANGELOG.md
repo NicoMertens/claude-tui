@@ -4,6 +4,8 @@ Je Version die wichtigsten Neuerungen für Nutzer, ein Punkt je Zeile (GitHub br
 jede Zeile um). Der Abschnitt der Version aus `Cargo.toml` wird beim Release als Beschreibung
 übernommen (siehe [docs/release.md](docs/release.md)).
 
+## 1.24.0
+
 ## 1.23.0
 
 - Dispatcher für Build- und Testläufe: Sessions fragen vor einem Lauf an (MCP-Werkzeug `dispatch_request`, `claude-tui dispatch` oder HTTP) und bekommen „lokal“, „auf Rechner X“ oder „warten“; Grenzen und Arten von Läufen stehen in `dispatch.json`, gemessene Last zählt mit.
